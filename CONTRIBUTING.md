@@ -163,8 +163,9 @@ Before requesting review:
 - [ ] Describe scope, permissions, deployment, cost, and rollback implications when applicable.
 - [ ] Confirm examples are synthetic and preserve attribution and license notices.
 
-Maintainers review and merge changes. Contributors should not publish a release or change version
-numbers unless the PR is specifically a coordinated release. Agents with auto-update enabled can
+Maintainers review and merge changes. Every change ships as a new version (see
+[Changelog and releases](#changelog-and-releases)), so each PR bumps the version and adds its
+changelog entry. Agents with auto-update enabled can
 receive changes from `main`, so even prompt and installer changes deserve a clear impact statement.
 
 ## Changelog and releases
@@ -172,17 +173,18 @@ receive changes from `main`, so even prompt and installer changes deserve a clea
 This repo follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). `tests/test_changelog.py` enforces the format.
 
-**Every change** that affects users (skills, reports, installer, docs) adds a bullet under
-`## [Unreleased]` in [CHANGELOG.md](CHANGELOG.md), in the same commit, under one of these sections:
-`Added`, `Changed`, `Deprecated`, `Removed`, `Fixed`, `Security`, or `Breaking`. Lead with a bold
-summary, then say what changed and why it matters to someone reading a report.
-
-**For maintainers cutting a release after reviewed changes reach `main`:**
+**Mandatory for every improvement or fix**: update the changelog **and** increment the version in
+the same commit. Agents with `autoUpdate: true` pull `main` directly, so an unversioned change
+reaches users with no record of what shipped. `tests/test_changelog.py` enforces this: `## [Unreleased]`
+must stay empty on `main`, the manifests must match the newest release, and plugin files changed after
+the newest `vX.Y.Z` tag fail the suite until the version is bumped.
 
 1. Pick the version: PATCH for fixes only, MINOR for new skills, reports or behavior, MAJOR for breaking
    changes (for example a renamed skill, task id or report title).
-2. In `CHANGELOG.md`, rename `## [Unreleased]` to `## [X.Y.Z] - YYYY-MM-DD`, add a new empty
-   `## [Unreleased]` above it, and update the compare links at the bottom.
+2. In `CHANGELOG.md`, add `## [X.Y.Z] - YYYY-MM-DD` directly below the empty `## [Unreleased]`,
+   with bullets under `Added`, `Changed`, `Deprecated`, `Removed`, `Fixed`, `Security`, or
+   `Breaking`. Lead each with a bold summary, then say what changed and why it matters to someone
+   reading a report. Update the compare links at the bottom.
 3. Set `"version"` in `plugins/finops/plugin.json` and `metadata.version` in
    `.github/plugin/marketplace.json` to `X.Y.Z`.
 4. Run `pytest tests/`, commit, push to `main`, then tag and publish the release with that version's

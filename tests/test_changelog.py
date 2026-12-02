@@ -62,3 +62,27 @@ def test_manifest_versions_match_latest_release():
     )
     assert plugin["version"] == latest
     assert marketplace["metadata"]["version"] == latest
+
+
+def test_unreleased_is_empty_because_every_change_ships_as_a_version():
+    body = CHANGELOG.split("## [Unreleased]", 1)[1].split("\n## [", 1)[0]
+    assert not body.strip(), (
+        "Every change must ship as a version: move these entries under a new "
+        "'## [X.Y.Z] - YYYY-MM-DD' heading and bump plugin.json + marketplace.json"
+    )
+
+
+def test_plugin_changes_after_latest_tag_require_a_version_bump():
+    import subprocess
+
+    latest = _releases()[0][0]
+    tag = f"v{latest}"
+    def git(*args):
+        return subprocess.run(["git", "-C", str(ROOT), *args], capture_output=True, text=True)
+    if git("rev-parse", "-q", "--verify", f"refs/tags/{tag}").returncode != 0:
+        return  # release not tagged yet (or tags not fetched): the bump itself is in progress
+    changed = git("diff", "--name-only", tag, "--", "plugins", ".github/plugin").stdout.split()
+    assert not changed, (
+        f"{len(changed)} plugin file(s) changed since {tag} without a new version; "
+        f"add a CHANGELOG release above {latest} and bump the manifests: {changed[:5]}"
+    )

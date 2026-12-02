@@ -10,7 +10,13 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-02
+
 ### Added
+
+- **Versioning mandate**: every improvement or fix now updates the changelog and increments the
+  version in the same commit, because auto-updating agents pull `main` directly. Tests enforce an
+  empty `[Unreleased]` section and fail when plugin files change after the newest release tag.
 
 - **Contributor guide**: development setup, issue and PR guidance, skill/report change surfaces,
   testing expectations, and safe synthetic customer scenarios, with a dedicated README section.
@@ -60,6 +66,15 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **Dashboard Live Report layout** (presentation only; no figure, row, or warning changes): all
+  twelve reports now read like a FinOps dashboard. KPI cards can show a sparkline and a "vs prior"
+  delta chip, and bands of more than five cards split into balanced rows. Half-width charts and
+  tables form a two-column grid. Reports gain extra visuals, such as an allocation coverage
+  doughnut, cleanup savings by kind, and a stacked covered vs on-demand commitment chart. Tables
+  can show in-cell data bars beside the values and a totals row. The renderer validates the new
+  optional fields (`spark`, `delta`, `deltaTone`, `charts`, `layout`, `series`, `stacked`,
+  `showValues`, `centerLabel`, `centerValue`, `barColumn`, `totals`). Samples and gallery images
+  were regenerated.
 - **Professional Live Report design** (presentation only; no figure, row, or warning changes): all
   twelve reports share an Azure executive layout. It has a header with status chips, KPI cards marked
   Good/Watch/Action, and a partial-data banner above the metrics. Data-quality notes move into a
@@ -247,6 +262,7 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Reports; the `finops-investigator` agent; managed-scope enforcement; deterministic UsageDetails
   preparation; governed budget planning scripts.
 
-[Unreleased]: https://github.com/dmauser/finops-sre-agent-pack/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/dmauser/finops-sre-agent-pack/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/dmauser/finops-sre-agent-pack/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/dmauser/finops-sre-agent-pack/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/dmauser/finops-sre-agent-pack/releases/tag/v0.1.0
