@@ -5,6 +5,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from _tooling import PYTHON
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -88,7 +89,7 @@ def _discover(managed_resources, *, identity=None):
         },
     }
     return subprocess.run(
-        ["python3", "-c", _discovery_parser()],
+        [PYTHON, "-c", _discovery_parser()],
         input=json.dumps(doc),
         text=True,
         capture_output=True,
@@ -498,7 +499,7 @@ def test_live_report_templates_use_deterministic_renderer():
 
 def test_canonical_source_generated_yaml_and_installer_payload_path_do_not_drift():
     result = subprocess.run(
-        ["python3", str(TASK_RENDERER), "check"],
+        [PYTHON, str(TASK_RENDERER), "check"],
         cwd=ROOT,
         text=True,
         capture_output=True,

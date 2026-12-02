@@ -10,6 +10,32 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-02
+
+Layout polish for the Live Reports and a test suite that passes on Windows.
+
+### Fixed
+
+- **KPI band gaps**: when the headline cards don't fill the last row (for example 7 cards as 4+3, or 9
+  as 5+4), the last card now spans the leftover columns. This removes the empty grey tile seen on the
+  Commitments and Cost Anomalies reports. The band is capped at the six defined column layouts, so 13
+  or more cards no longer produce an unstyled grid.
+- **Tablet KPI layout** (641–860 px): the band uses two columns, and an odd last card spans the full
+  row. Previously this width range fell back to auto-fit, which could leave holes.
+- **Lone doughnut charts**: a doughnut that ends up alone on a full-width row now keeps the chart and a
+  bounded legend centered. Previously the legend stretched across the page with values pinned to the
+  far edge, for example *Anomalies by lifecycle status*. Mobile still stacks the chart and legend.
+- **Windows test runs**: tests that shell out now resolve the real `bash` and Python interpreter
+  (`tests/_tooling.py`). This avoids the WSL `System32\bash.exe` stub and the Microsoft Store
+  `python3` alias. The tests also use forward-slash paths for bash, temp files instead of
+  `/dev/stdin` / `/dev/stdout`, and byte-mode stdin so the confirmation prompt isn't sent as `yes\r`.
+  The full suite now passes on Windows as well as Linux.
+
+### Changed
+
+- Sample reports and gallery screenshots were regenerated with the new layout. The renderer HTML hash
+  pins were updated, and a regression test covers the KPI last-row fill.
+
 ## [0.4.0] - 2026-12-02
 
 Aligns the pack with more of the FinOps Framework capabilities (Rate Optimization, Unit Economics and
@@ -306,7 +332,8 @@ Optimization).
   Reports; the `finops-investigator` agent; managed-scope enforcement; deterministic UsageDetails
   preparation; governed budget planning scripts.
 
-[Unreleased]: https://github.com/dmauser/finops-sre-agent-pack/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/dmauser/finops-sre-agent-pack/compare/v0.4.1...HEAD
+[0.4.1]: https://github.com/dmauser/finops-sre-agent-pack/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/dmauser/finops-sre-agent-pack/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/dmauser/finops-sre-agent-pack/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/dmauser/finops-sre-agent-pack/compare/v0.1.0...v0.2.0

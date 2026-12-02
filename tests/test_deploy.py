@@ -6,6 +6,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from _tooling import BASH, bash_path
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -88,10 +89,10 @@ def test_deploy_script_defaults_and_handoff():
     assert len(re.findall(r"^ask [A-Z_]+ \"", script, re.MULTILINE)) == 3
 
 
-@pytest.mark.skipif(shutil.which("bash") is None, reason="bash not available")
+@pytest.mark.skipif(BASH is None, reason="working bash not available")
 def test_deploy_scripts_parse():
     for path in (DEPLOY / "deploy.sh", INSTALLER):
-        subprocess.run(["bash", "-n", str(path)], check=True)
+        subprocess.run([BASH, "-n", bash_path(path)], check=True)
 
 
 def test_bicep_grants_read_only_finops_roles():

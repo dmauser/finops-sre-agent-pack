@@ -4,9 +4,11 @@ import importlib.util
 import json
 import shlex
 import subprocess
+import tempfile
 from pathlib import Path
 
 import pytest
+from _tooling import BASH, PYTHON, bash_path
 
 
 PATH = (
@@ -727,6 +729,12 @@ def test_update_without_top_level_etag_emits_no_executable_plan():
         )
 
 
+def _require_bash():
+    if BASH is None:
+        pytest.skip("working bash not available")
+    return BASH
+
+
 def _run_application_script(
     proposal,
     *,
@@ -742,6 +750,7 @@ def _run_application_script(
     )
     readback_json = json.dumps(readback, sort_keys=True, separators=(",", ":"))
     harness = f"""
+python3() {{ {shlex.quote(bash_path(PYTHON))} "$@"; }}
 STATE_FILE=".test-budget-script-state-$$"
 trap 'rm -f "$STATE_FILE"' EXIT
 az() {{
@@ -765,13 +774,22 @@ az() {{
   fi
 }}
 """
-    return subprocess.run(
-        ["bash", "-c", harness + proposal["application_script"]],
-        input=confirmation + "\n",
-        text=True,
-        capture_output=True,
-        check=False,
-    )
+    # Bytes, not text mode: Windows would translate the newline to CRLF and the
+    # script's exact confirmation match would (correctly) reject "yes\r".
+    # Run from a file: Windows argv quoting mangles long `bash -c` scripts.
+    with tempfile.TemporaryDirectory() as tmp:
+        script = Path(tmp) / "apply.sh"
+        script.write_bytes((harness + proposal["application_script"]).encode())
+        result = subprocess.run(
+            [_require_bash(), bash_path(script)],
+            input=(confirmation + "\n").encode(),
+            capture_output=True,
+            cwd=tmp,
+            check=False,
+        )
+    result.stdout = result.stdout.decode()
+    result.stderr = result.stderr.decode()
+    return result
 
 
 def test_application_script_is_governed_shell_safe_and_exact():
@@ -803,7 +821,7 @@ def test_application_script_is_governed_shell_safe_and_exact():
     assert 'Budget {label} mismatch:' in script
     assert "$(" not in proposal["put_url"]
     syntax = subprocess.run(
-        ["bash", "-n"], input=script, text=True, capture_output=True, check=False,
+        [_require_bash(), "-n"], input=script, text=True, capture_output=True, check=False,
     )
     assert syntax.returncode == 0, syntax.stderr
 

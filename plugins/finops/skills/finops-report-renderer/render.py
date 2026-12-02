@@ -177,8 +177,14 @@ def _metric_items(model):
 def _metrics(items):
     if not items:
         return '<p class="empty kpi-empty">No headline metrics were produced.</p>'
+    count = len(items)
+    # Balance wide bands into even rows (8 -> 4+4, 7 -> 4+3) instead of 6+2,
+    # capped at the six column classes the stylesheet defines.
+    columns = count if count <= 5 else min(6, -(-count // 2))
+    # The last card absorbs a short final row so no empty grid cell shows.
+    filler = (columns - count % columns) % columns
     rendered = []
-    for item in items:
+    for position, item in enumerate(items):
         tone = item["tone"]
         flag = (
             f'<span class="tone-label">{_TONE_LABELS[tone]}</span>' if tone in _TONE_LABELS else ""
@@ -189,15 +195,13 @@ def _metrics(items):
             else ""
         )
         spark = _sparkline(item["spark"], tone) if item["spark"] else ""
+        span = f" span-{filler + 1}" if filler and position == count - 1 else ""
         rendered.append(
-            f'<article class="metric {tone}"><div class="metric-label">'
+            f'<article class="metric {tone}{span}"><div class="metric-label">'
             f'<span>{_escape(item["label"])}</span>{flag}</div>'
             f'<div class="metric-value">{_escape(item["value"])}</div>{delta}'
             f'<div class="metric-detail">{_escape(item["detail"])}</div>{spark}</article>'
         )
-    count = len(rendered)
-    # Balance wide bands into even rows (8 -> 4+4, 7 -> 4+3) instead of 6+2.
-    columns = count if count <= 5 else -(-count // 2)
     return (
         f'<section class="kpis kpis-{columns}" aria-label="Headline metrics">'
         + "".join(rendered)
@@ -878,21 +882,23 @@ code { font-family:Consolas,"Cascadia Mono",monospace; }
 @media (min-width:861px) { .kpis-4 { grid-template-columns:repeat(4,minmax(0,1fr)); } }
 @media (min-width:861px) { .kpis-5 { grid-template-columns:repeat(5,minmax(0,1fr)); } }
 @media (min-width:861px) { .kpis-6 { grid-template-columns:repeat(6,minmax(0,1fr)); } }
+@media (min-width:861px) { .metric.span-2 { grid-column:span 2; } .metric.span-3 { grid-column:span 3; } .metric.span-4 { grid-column:span 4; } .metric.span-5 { grid-column:span 5; } .metric.span-6 { grid-column:span 6; } }
+.grid > .full .donut { grid-template-columns:minmax(180px,240px) minmax(0,480px); justify-content:center; gap:48px; }
 @media (max-width:860px) {
   .grid { grid-template-columns:minmax(0,1fr); } .grid > .half { grid-column:1 / -1; }
+  .kpis { grid-template-columns:repeat(2,minmax(0,1fr)); } .kpis > .metric:last-child:nth-child(odd) { grid-column:1 / -1; }
   .masthead-side { align-items:flex-start; } .chips { justify-content:flex-start; }
   .provenance { grid-template-columns:minmax(0,1fr); }
 }
 @media (max-width:640px) {
   main { padding:12px 10px 20px; } .topbar-inner { padding:8px 10px; } .masthead h1 { font-size:1.4rem; }
-  .kpis { grid-template-columns:repeat(2,minmax(0,1fr)); }
   .metric { padding:10px 12px; } .metric-value { font-size:1.35rem; }
   .card-head { padding:10px 12px 0; } .section-description { padding:0 12px; } .card-body { padding:10px 12px 12px; }
   .table-wrap { margin:0 -12px -12px; } .more-rows { margin:12px -12px -12px; }
   th,td { padding:7px 8px; } th:first-child,td:first-child { padding-left:12px; }
   table { min-width:640px; } td.long,td.rid { min-width:180px; }
   .chart-wrap { height:240px; }
-  .donut { grid-template-columns:minmax(0,1fr); }
+  .donut,.grid > .full .donut { grid-template-columns:minmax(0,1fr); gap:20px; }
 }
 @media print {
   :root,body { background:#fff; }

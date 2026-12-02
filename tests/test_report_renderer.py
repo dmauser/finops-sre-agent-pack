@@ -785,43 +785,43 @@ def test_all_adapters_render_empty_states(builder, empty):
             models.build_cost_overview_model,
             _overview,
             "0bc01ba86ac27849b78578c565b7d171389c2f3693299afe9e637876d75295e4",
-            "5d45480e9aa7347bf8c367a525bda6262cb451fc70dbc7ca8d468fc95a5fc81f",
+            "2e2c1d33b905a28a5c4fe08b2288bfb82efaba87a9eaf549277494d2788bb382",
         ),
         (
             models.build_rightsizing_savings_model,
             _rightsizing,
             "922f21966a65396a808dc565f07d13e0c189bb69e3a753380b0b77f2bb5a51c8",
-            "0fe4c5afb720a46273b23053371dd359a7c607cf68f8840d04d4b82d459df78e",
+            "59c7f0fa33db2fc07bf3f0c491d1f44eb01718466409991c294bc945b5ee5e8a",
         ),
         (
             models.build_budget_status_model,
             _budgets,
             "5d721912353be19a630f133f843c0c871d9c52591d65452f1b4ac304819e1d17",
-            "a08ef7aa2e706ceda7cee9d4fab7becbe9c68e7579b3f2828bcea9ec748bbb4a",
+            "c63a96f8995cdef1ff6d69d8d7763e2c4fd5dc757a40437e92203458cdf37e2e",
         ),
         (
             models.build_cost_optimization_model,
             _optimization,
             "f63fd1e6a50bf00e41ff75dea3565b4e82a3b8d58112eb87c98d29b6321dbd78",
-            "6fcf665801a28129949f41e328ba258e756fd6316489638952a55068f7451557",
+            "231108557ab49a99242101c110a31298869ca7001858cedb365b67376ade7087",
         ),
         (
             models.build_ai_spend_model,
             _ai_spend,
             "8201c41553e3eb788402877f6eac74b559cbd31a5c8581cbe80e0512acc06c03",
-            "57747e4f5e065e3e8e3bd62e9cd45e35223d767482d9d0b4f9781667750e7d61",
+            "b01e7844a80e4838300d55466396709d745e68fa9ddfd93a289be395895482dc",
         ),
         (
             models.build_cost_vs_reliability_model,
             _reliability,
             "bb35cd6111a0fc4265b175f1f3e601af425597ef25ae3ac534668ced6460c5ce",
-            "09304b9022c05260e3cae975a2fe13c4a11f4d67048af670f60329d8de3fd17a",
+            "d3173ded6116a08ed74792778d9fbeee3ea1c010ccf31d4e48e5ce93a7f625d6",
         ),
         (
             models.build_monthly_review_model,
             _monthly,
             "66e02f9236937e28c24965f1bb834ca9734571a748088aed8875803fde167bbf",
-            "c1594b69f879e7ce920102e2ec8afc1d114e52fa3ab4c15ea7e042b7a57c1017",
+            "3a49a4a58b78d2add062dc7bb1a9a71ef14aaf6e7164c6ee78219e0ea8d4e82c",
         ),
     ],
 )
@@ -1514,6 +1514,20 @@ def test_metrics_render_spark_delta_and_balanced_band():
     assert 'class="kpis kpis-4"' in output
     assert 'class="kpis kpis-5"' in renderer.render_report(_presentation_model(metrics=_metric_band(5)))
     assert 'class="kpis kpis-3"' in renderer.render_report(_presentation_model(metrics=_metric_band(6)))
+
+
+@pytest.mark.parametrize(
+    ("count", "columns", "span"),
+    [(7, 4, 2), (9, 5, 2), (11, 6, 2), (13, 6, 6), (8, 4, None), (5, 5, None)],
+)
+def test_metric_band_last_card_fills_short_final_row(count, columns, span):
+    output = renderer.render_report(_presentation_model(metrics=_metric_band(count)))
+    assert f'class="kpis kpis-{columns}"' in output
+    spans = re.findall(r'class="metric neutral span-(\d)"', output)
+    assert spans == ([] if span is None else [str(span)])
+    if span is not None:
+        assert re.search(rf'class="metric neutral span-{span}">.*?<span>M{count - 1}</span>', output)
+        assert f".metric.span-{span} {{ grid-column:span {span}; }}" in output
 
 
 @pytest.mark.parametrize(

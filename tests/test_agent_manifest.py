@@ -2,7 +2,10 @@ import json
 import os
 import re
 import subprocess
+import tempfile
 from pathlib import Path
+
+from _tooling import PYTHON
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -41,23 +44,29 @@ def _run_manifest_builder(manifest, python_tool="ExecutePythonCode"):
         flags=re.DOTALL,
     )
     assert match
-    env = {
-        **os.environ,
-        "FINOPS_AGENT_MANIFEST": "/dev/stdin",
-        "FINOPS_AGENT_NAME": "finops-investigator",
-        "FINOPS_MCP_TOOLS": "",
-        "FINOPS_CONNECTORS": "",
-        "FINOPS_PYTHON_TOOL": python_tool,
-        "AGENT_RESOURCE_ID": "/subscriptions/sub/resourceGroups/rg/providers/Microsoft.App/agents/agent",
-    }
-    return subprocess.run(
-        ["python3", "-c", match.group(1), "/dev/stdout"],
-        input=json.dumps(manifest),
-        text=True,
-        capture_output=True,
-        env=env,
-        check=False,
-    )
+    with tempfile.TemporaryDirectory() as tmp:
+        source = Path(tmp) / "manifest.json"
+        target = Path(tmp) / "agent-body.json"
+        source.write_text(json.dumps(manifest), encoding="utf-8")
+        env = {
+            **os.environ,
+            "FINOPS_AGENT_MANIFEST": str(source),
+            "FINOPS_AGENT_NAME": "finops-investigator",
+            "FINOPS_MCP_TOOLS": "",
+            "FINOPS_CONNECTORS": "",
+            "FINOPS_PYTHON_TOOL": python_tool,
+            "AGENT_RESOURCE_ID": "/subscriptions/sub/resourceGroups/rg/providers/Microsoft.App/agents/agent",
+        }
+        result = subprocess.run(
+            [PYTHON, "-c", match.group(1), str(target)],
+            text=True,
+            capture_output=True,
+            env=env,
+            check=False,
+        )
+        if target.exists():
+            result.stdout = target.read_text(encoding="utf-8") + result.stdout
+        return result
 
 
 def test_manifest_defines_read_only_finops_agent():

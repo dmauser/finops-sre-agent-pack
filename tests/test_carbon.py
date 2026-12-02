@@ -4,6 +4,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from _tooling import BASH, bash_path
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -96,6 +97,12 @@ def test_rg_scope_under_whole_subscription_collapses():
     assert filters == {"subscriptions": [SUB_L], "resource_group_urls": [], "unsupported": []}
 
 
+def _require_bash():
+    if BASH is None:
+        pytest.skip("working bash not available")
+    return BASH
+
+
 def test_human_run_script_is_post_query_only_and_valid_bash(tmp_path):
     reqs = carbon.standard_requests([f"/subscriptions/{SUB}"], "2026-10-23")
     reqs["details"] = carbon.build_report_request(
@@ -110,7 +117,7 @@ def test_human_run_script_is_post_query_only_and_valid_bash(tmp_path):
     assert "skipToken" in script and "details-$PAGE.json" in script
     path = tmp_path / "carbon.sh"
     path.write_text(script, newline="\n")
-    bash = subprocess.run(["bash", "-n", str(path)], capture_output=True, text=True, check=False)
+    bash = subprocess.run([_require_bash(), "-n", bash_path(path)], capture_output=True, text=True, check=False)
     assert bash.returncode == 0, bash.stderr
     with pytest.raises(ValueError):
         carbon.human_run_script({"bad name": {}})
