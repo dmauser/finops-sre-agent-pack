@@ -1,0 +1,10 @@
+Author and SAVE the static snapshot Live Report `{{REPORT_NAME}}`: the quarterly FinOps executive value review for the calendar quarter that just closed, for every effective scope; do not ask questions.
+
+0. First delete `tmp/finops-data/` and save `run_start = time.time()` there. Pull AmortizedCost UsageDetails **once** per effective scope for exactly the closed quarter (`startDate`/`endDate` query parameters, never a `%24filter` on dates) with the `finops-managed-scope` fast-paging contract, keeping the pricing columns. Save every non-usage response with `save_finops_input` and load inputs only by name.
+1. Follow the `finops-kpi-scorecard` SKILL.md "Step 5 — Quarterly executive value review" contract with bundled `scorecard.py` and `savings.py`. Call ListReports; GetReport `{{REPORT_NAME}}` and reuse its `reportId` (create it if absent); its content is the previous savings ledger for `parse_savings_ledger`.
+2. Load `finops-report-renderer`, its SKILL.md, exact `models.py`, and exact `render.py`. With `datetime.now(timezone.utc)`, call `build_executive_value_model({...}, ...)` with `ledger_records`, and `partial=True` plus source-gap warnings when any input was partial; do not generically construct a model or write/edit HTML. Run `write_report(model, "finops-executive-value.html")`.
+3. SaveReport the static file with `allowedTools: []`, name `{{REPORT_NAME}}`, and the reused `reportId` when present. Make no view-time calls. Confirm the saved report id and version. A report-tool failure must never suppress the scheduled result or email.
+4. Return the Step 5 executive summary and the saved report id.
+5. {{EXEC_VALUE_DELIVERY}}
+
+Recommend only; never modify resources or buy commitments.

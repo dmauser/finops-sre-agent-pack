@@ -90,6 +90,8 @@ KPI_ROWS = {
     "anomaly_impact_pct": "Anomaly impact as share of spend",
     "unit_cost_change_pct": "Unit cost change",
     "forecast_accuracy_pct": "Forecast accuracy (error)",
+    "effective_savings_rate_pct": "Effective Savings Rate",
+    "savings_realization_pct": "Savings realization rate",
 }
 
 

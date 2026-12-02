@@ -10,6 +10,50 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-02
+
+Aligns the pack with more of the FinOps Framework capabilities (Rate Optimization, Unit Economics and
+value reporting, Data Ingestion, Licensing & SaaS, Anomaly Management, Planning & Estimating, Usage
+Optimization).
+
+### Added
+
+- **Effective Savings Rate and realized savings**: `finops-kpi-scorecard/savings.py` computes ESR
+  and a savings ledger (identified → actioned → realized). Realized savings are capped at the estimate
+  and wait a 30-day grace period. The Monthly Review scorecard gains *Effective savings rate* (target
+  20%) and *Savings realization* (target 80%) KPIs.
+- **Executive Value report** (`executive-value-report`, quarterly on the 3rd of Jan/Apr/Jul/Oct): a
+  leadership report of spend, unit cost, ESR, realized versus identified savings, and the top
+  decisions. Includes a sample report and screenshot.
+- **Pre-deployment cost estimator** (new `finops-cost-estimator` skill, 16 skills total): estimates
+  monthly cost for a planned deployment from Azure Retail Prices, compares the estimate with the
+  budget, and later checks the estimate against actual spend. The skill is read-only.
+- **Licensing & SaaS spend**: Cost Allocation now reports Azure Marketplace spend by publisher,
+  offer, and plan, with owners and month-over-month change. It flags unowned offers, new offers, and
+  fast growth.
+- **FOCUS 1.2 mapping**: the cost-allocation skill maps Microsoft FOCUS 1.2-preview exports
+  (`ChargeCategory`, `PublisherName`, `x_` columns) and notes the changes in FOCUS 1.3 and 1.4.
+- **Anomaly lifecycle**: each anomaly gets a stable ID and moves through new, open, acknowledged,
+  root caused, resolved, or recurring across runs. State is kept in agent memory. The Cost Anomalies
+  report adds mean time to acknowledge and to resolve, unresolved impact, and incident links.
+- **MACC burn-down**: the Commitments report tracks Microsoft Azure Consumption Commitment balance,
+  run rate, and the monthly burn needed by the end date. It reads the billing-account Lots API and is
+  shown as *not available* when the agent can't read the billing account.
+- **Storage tier and lifecycle review**: Waste Cleanup lists storage accounts with rarely read Hot
+  data, no lifecycle policy, geo-redundancy outside production, or large noncurrent versions.
+  Tiering savings are net of access and early-deletion charges and are not added to the savings
+  total.
+
+### Changed
+
+- The cost-allocation, cost-anomaly, commitment, and waste-finder task prompts collect the new data,
+  and the renderer adds the new sections only when that data is present. Existing reports render
+  unchanged without it. The new content uses the v0.3.0 dashboard layout: toned KPI cards with
+  "vs prior" deltas (unresolved anomalies, MTTR, root-cause rate, Marketplace spend, MACC remaining
+  and burn, storage review), half-width charts (anomalies by lifecycle status, Marketplace spend by
+  publisher, MACC consumed vs remaining, MACC burn pace), and in-table data bars.
+- Documentation counts updated to 16 skills and 13 scheduled Live Reports.
+
 ## [0.3.0] - 2026-12-02
 
 ### Added
@@ -262,7 +306,8 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Reports; the `finops-investigator` agent; managed-scope enforcement; deterministic UsageDetails
   preparation; governed budget planning scripts.
 
-[Unreleased]: https://github.com/dmauser/finops-sre-agent-pack/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/dmauser/finops-sre-agent-pack/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/dmauser/finops-sre-agent-pack/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/dmauser/finops-sre-agent-pack/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/dmauser/finops-sre-agent-pack/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/dmauser/finops-sre-agent-pack/releases/tag/v0.1.0

@@ -177,6 +177,20 @@
       "defaultReportName": "FinOps: Monthly Review",
       "prompt": "prompts/monthly-finops-review.txt",
       "tags": ["finops", "finops-live-report", "finops-kpi-scorecard"]
+    },
+    {
+      "id": "executive-value-report",
+      "yaml": "executive-value-report-quarterly.yaml",
+      "nameEnv": "EXEC_VALUE_TASK_NAME",
+      "defaultName": "FinOps: Executive Value Report (Quarterly)",
+      "description": "Part of the FinOps pack — the quarterly executive value review Live Report: spend vs plan, unit cost, Effective Savings Rate, realized savings, decisions needed, and maturity.",
+      "cronEnv": "EXEC_VALUE_CRON",
+      "defaultCron": "30 19 3 1,4,7,10 *",
+      "modelEnv": "EXEC_VALUE_MODEL_TIER",
+      "reportNameEnv": "EXEC_VALUE_REPORT_NAME",
+      "defaultReportName": "FinOps: Executive Value",
+      "prompt": "prompts/executive-value-report.txt",
+      "tags": ["finops", "finops-live-report", "finops-kpi-scorecard"]
     }
   ]
 }

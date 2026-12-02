@@ -1,7 +1,7 @@
 # FinOps Pack for Azure SRE Agent
 
 **Turn [Azure SRE Agent](https://azure.microsoft.com/en-us/products/sre-agent) into a read-only FinOps
-analyst.** The pack adds 15 skills, the `finops-investigator` agent, and 12 scheduled Live Reports.
+analyst.** The pack adds 16 skills, the `finops-investigator` agent, and 13 scheduled Live Reports.
 Together they cover cost visibility, allocation, anomaly detection, optimization, commitments,
 budgets, AI and SRE Agent spend, sustainability, and the monthly FinOps review. The guidance follows
 the [Microsoft FinOps Framework](https://learn.microsoft.com/en-us/cloud-computing/finops/).
@@ -65,7 +65,7 @@ and report templates to do that work on a schedule and on demand:
 flowchart LR
     subgraph Triggers
         U[Engineer in chat<br/>or /agent finops-investigator]
-        S[12 scheduled tasks]
+        S[13 scheduled tasks]
     end
     subgraph Agent["Azure SRE Agent"]
         I[finops-investigator]
@@ -108,6 +108,7 @@ flowchart LR
 | `finops-sre-agent` | Azure Agent Unit (AAU) spend per SRE Agent, always-on versus active flow, top threads, and monthly-limit headroom. | *"How much do our SRE Agents cost?"* |
 | `finops-carbon-optimization` | Carbon emissions (kgCO2e) trend, top emitters, regions, and largest increases from Azure Carbon Optimization. | *"What is our cloud carbon footprint?"* |
 | `finops-cost-vs-reliability` | Joins cost with alerts, Resource Health, and Advisor high-availability findings to show where spend and reliability pain overlap. | *"Where should we invest in reliability, and what can we safely cut?"* |
+| `finops-cost-estimator` | Pre-deployment (shift-left) estimate for a Terraform plan, Bicep/ARM what-if, or resource list: monthly cost from Azure Retail Prices, delta versus the current run-rate, reservation and savings plan prices for awareness, and cheaper regions or SKUs when price data supports them. Unmatched prices are reported as unknown, never guessed. | *"How much will this Terraform plan add to our bill?"* |
 | `finops-kpi-scorecard` | Month-end and next-month forecast, unit economics, FinOps KPIs with a Crawl/Walk/Run maturity score, and one action list per owner. | *"Run our monthly FinOps review."* |
 | `finops-cost-optimization-report` | Executive rollup of anomalies, rightsizing, waste, commitments, SRE Agent spend, budgets, and governance into one prioritized action list. | *"Give me a cost optimization summary for leadership."* |
 | `finops-report-renderer` | Renders the structured results as escaped, CSP-safe Live Report HTML with metrics, charts, tables, and data-quality warnings. | *(used by scheduled tasks)* |
@@ -210,6 +211,10 @@ For what each number means, see [How to read the FinOps reports](docs/REPORTS.md
     <td><b>Cost vs Reliability</b><br/><a href="docs/images/reports/cost-vs-reliability.png"><img src="docs/images/reports/cost-vs-reliability.png" alt="Cost vs Reliability Live Report"/></a><br/><a href="https://raw.githack.com/dmauser/finops-sre-agent-pack/main/docs/samples/cost-vs-reliability.html">View as HTML</a></td>
     <td><b>AI Spend</b><br/><a href="docs/images/reports/ai-spend.png"><img src="docs/images/reports/ai-spend.png" alt="AI Spend Live Report"/></a><br/><a href="https://raw.githack.com/dmauser/finops-sre-agent-pack/main/docs/samples/ai-spend.html">View as HTML</a></td>
   </tr>
+      <tr>
+        <td><b>Executive Value (quarterly)</b><br/><a href="docs/images/reports/executive-value.png"><img src="docs/images/reports/executive-value.png" alt="Executive Value Live Report"/></a><br/><a href="https://raw.githack.com/dmauser/finops-sre-agent-pack/main/docs/samples/executive-value.html">View as HTML</a></td>
+        <td></td>
+      </tr>
 </table>
 
 ## Example prompts
@@ -357,8 +362,8 @@ by hand. See [Option B](docs/ONBOARDING.md#option-b-manual-portal).
 
 ### Installer for an existing agent
 
-`install-api.sh` installs the complete **`finops` plugin package**: all 15 skills,
-`finops-investigator`, 12 scheduled tasks, and 12 Live Reports. It does not install unrelated
+`install-api.sh` installs the complete **`finops` plugin package**: all 16 skills,
+`finops-investigator`, 13 scheduled tasks, and 13 Live Reports. It does not install unrelated
 plugins from the marketplace. It requires `az`, `curl`, and `python3`, and `AGENT_RESOURCE_ID` is
 mandatory so the managed scope can be discovered. Sign in with `az login` as an identity that can
 manage the agent and create role assignments on it:
@@ -417,7 +422,7 @@ resource groups. No budget-write permission is ever added.
 
 ```text
 plugins/finops/
-├── skills/              # 15 skills: SKILL.md procedures + deterministic Python helpers
+├── skills/              # 16 skills: SKILL.md procedures + deterministic Python helpers
 ├── agents/              # finops-investigator subagent definition
 ├── scheduled-tasks/     # 12 task YAMLs, prompts, and task-manifest.json
 ├── deploy/              # deploy.sh + Bicep for the automated onboarding path

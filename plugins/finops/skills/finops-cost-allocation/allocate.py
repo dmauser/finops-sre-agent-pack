@@ -39,6 +39,10 @@ Optional extensions (all off by default, so results are unchanged when not used)
   * Shared-cost split (`shared`): remove shared resources from direct allocation and redistribute
     their cost across owner groups (proportional / even / fixed) to show fully-loaded cost.
   * `month_over_month(...)`: per-owner and per-resource variance between two months.
+  * `costs_from_rows(...)`: aggregate UsageDetails, Cost Management export, or FOCUS 1.0-1.3 rows
+    to the `costs` input, keeping credits / tax / adjustments out (FOCUS ChargeCategory).
+  * `marketplace_spend(...)`: Licensing & SaaS view of third-party Marketplace spend by publisher /
+    offer / plan, with owner attribution, unowned-spend flags, and month-over-month change.
 """
 
 from collections import defaultdict
@@ -562,3 +566,426 @@ def _pct(part, whole) -> float:
     if not whole:
         return 0.0
     return round(100.0 * part / whole, 1)
+
+
+# ---------------------------------------------------------------------------------------------
+# Cost-row helpers: UsageDetails (projected or raw), Cost Management exports, and FOCUS 1.0-1.3
+# ---------------------------------------------------------------------------------------------
+
+# Cost columns in preference order. USD columns first so mixed sources stay comparable;
+# FOCUS EffectiveCost / BilledCost are in BillingCurrency and only used when no USD column exists.
+# ("cost" is the skill's UsageDetails projection of properties.costInUSD.)
+COST_FIELDS = (
+    "costInUSD", "CostInUsd", "x_EffectiveCostInUsd", "cost",
+    "EffectiveCost", "costInBillingCurrency", "CostInBillingCurrency", "BilledCost", "PreTaxCost",
+)
+# FOCUS 1.3 ServiceProviderName (the seller in marketplace scenarios) replaces the deprecated
+# PublisherName (removed in FOCUS 1.4). ProviderName / InvoiceIssuerName are NOT the publisher:
+# Microsoft exports set them to "Microsoft" for Marketplace rows too.
+PUBLISHER_FIELDS = ("ServiceProviderName", "PublisherName")
+PUBLISHER_CATEGORY_FIELDS = ("PublisherType", "x_PublisherCategory")
+MARKETPLACE_CATEGORIES = ("marketplace", "vendor")
+FIRST_PARTY_PUBLISHERS = ("microsoft", "microsoft corporation", "azure", "microsoft azure")
+OFFER_FIELDS = ("ProductOrderName", "x_SkuOrderName", "Product", "ProductName", "ChargeDescription")
+PLAN_FIELDS = ("PlanName", "x_SkuPlanName")
+# FOCUS ChargeCategory values. Usage + Purchase are spend; the rest is reported, not allocated.
+SPEND_CATEGORIES = ("Usage", "Purchase")
+FOCUS_CHARGE_CATEGORIES = ("Usage", "Purchase", "Tax", "Credit", "Adjustment")
+UNOWNED_OWNER = "(unallocated)"
+
+
+def _row_ci(row):
+    """Flatten a cost row to {lower-cased column: value}; merges a raw UsageDetails `properties`."""
+    out = {}
+    if not isinstance(row, dict):
+        return out
+    props = row.get("properties")
+    if isinstance(props, dict):
+        out.update({str(k).lower(): v for k, v in props.items()})
+    out.update({str(k).lower(): v for k, v in row.items() if k != "properties"})
+    return out
+
+
+def _first(ci, names):
+    """First non-empty value among `names` (case-insensitive); returns (value, column) or (None, None)."""
+    for name in names:
+        value = ci.get(name.lower())
+        if value is not None and str(value).strip() != "":
+            return value, name
+    return None, None
+
+
+def _row_cost(ci, cost_field=None):
+    """Numeric cost of a row and the column it came from; (None, None) when absent / non-numeric."""
+    names = (cost_field,) if cost_field else COST_FIELDS
+    for name in names:
+        value = ci.get(name.lower())
+        if isinstance(value, bool) or value is None or str(value).strip() == "":
+            continue
+        try:
+            return float(value), name
+        except (TypeError, ValueError):
+            continue
+    return None, None
+
+
+def _row_tags(ci):
+    """Row tags as a dict: dict, FOCUS JSON object string, or export CSV `"k": "v"` without braces."""
+    raw = ci.get("tags")
+    if isinstance(raw, dict):
+        return raw
+    if not isinstance(raw, str) or not raw.strip():
+        return {}
+    import json
+
+    text = raw.strip()
+    if not text.startswith("{"):
+        text = "{" + text + "}"
+    try:
+        parsed = json.loads(text)
+    except ValueError:
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
+def charge_category(row):
+    """FOCUS (ChargeCategory, is_correction) for a cost row.
+
+    Uses FOCUS ChargeCategory / ChargeClass when present; otherwise maps the Cost Management
+    ChargeType the way Microsoft's FOCUS conversion does (UnusedReservation / UnusedSavingsPlan ->
+    Usage, Refund -> Purchase + correction, unknown -> Adjustment). Rows with neither are Usage.
+    """
+    ci = row if "__ci__" in row else _row_ci(row)
+    cat = str(ci.get("chargecategory") or "").strip()
+    if cat:
+        match = next((c for c in FOCUS_CHARGE_CATEGORIES if c.lower() == cat.lower()), "Adjustment")
+        return match, str(ci.get("chargeclass") or "").strip().lower() == "correction"
+    ctype = str(ci.get("chargetype") or "").strip().lower()
+    if ctype in ("", "usage", "unusedreservation", "unusedsavingsplan"):
+        return "Usage", False
+    if ctype == "refund":
+        return "Purchase", True
+    for c in ("Purchase", "Credit", "Tax"):
+        if ctype == c.lower():
+            return c, False
+    return "Adjustment", False
+
+
+def is_marketplace(row):
+    """True for third-party (Marketplace / SaaS) charges.
+
+    A PublisherType of "Marketplace" (Cost Management) or x_PublisherCategory of "Vendor"
+    (Microsoft FOCUS export) is decisive. Otherwise a non-Microsoft ServiceProviderName (FOCUS 1.3+)
+    or PublisherName counts, because Microsoft documents PublisherType as "Azure" for EA and
+    pay-as-you-go rows even when the publisher is a third party.
+    """
+    ci = row if "__ci__" in row else _row_ci(row)
+    category, _ = _first(ci, PUBLISHER_CATEGORY_FIELDS)
+    if _norm_val(category) in MARKETPLACE_CATEGORIES:
+        return True
+    publisher, _ = _first(ci, PUBLISHER_FIELDS)
+    return bool(_norm_val(publisher)) and _norm_val(publisher) not in FIRST_PARTY_PUBLISHERS
+
+
+def costs_from_rows(rows, *, cost_field=None, include_categories=SPEND_CATEGORIES):
+    """Aggregate cost rows (UsageDetails, Cost Management export, or FOCUS) to allocate_costs input.
+
+    Returns {"costs": {resourceId: usd}, "excluded_usd": {ChargeCategory: usd},
+    "corrections_usd", "unattributed_usd", "cost_fields": [columns used], "rows": n}.
+    Credits, tax, and adjustments are kept out of `costs` and reported in `excluded_usd`; rows with
+    no ResourceId are summed in `unattributed_usd`, never assigned.
+    """
+    costs = {}
+    display = {}
+    excluded = defaultdict(float)
+    corrections = 0.0
+    unattributed = 0.0
+    used = []
+    n = 0
+    for row in rows or []:
+        ci = _row_ci(row)
+        usd, col = _row_cost(ci, cost_field)
+        if usd is None:
+            continue
+        n += 1
+        if col not in used:
+            used.append(col)
+        cat, is_corr = charge_category(dict(ci, __ci__=True))
+        if cat not in include_categories:
+            excluded[cat] += usd
+            continue
+        if is_corr:
+            corrections += usd
+        rid, _ = _first(ci, ("ResourceId", "InstanceId"))
+        if rid is None:
+            unattributed += usd
+            continue
+        k = _key(rid)
+        display.setdefault(k, str(rid))
+        costs[display[k]] = costs.get(display[k], 0.0) + usd
+    return {
+        "costs": {rid: round(v, 6) for rid, v in costs.items()},
+        "excluded_usd": {k: round(v, 2) for k, v in sorted(excluded.items())},
+        "corrections_usd": round(corrections, 2),
+        "unattributed_usd": round(unattributed, 2),
+        "cost_fields": used,
+        "rows": n,
+    }
+
+
+def _marketplace_aggregate(rows, tags_by_id, inherited_by_scope, dim, cost_field):
+    """Aggregate marketplace rows per (publisher, offer, plan) with owner attribution."""
+    offers = {}
+    totals = {"all_spend": 0.0, "excluded": defaultdict(float), "corrections": 0.0,
+              "rows": 0, "marketplace_rows": 0, "cost_fields": []}
+    for row in rows or []:
+        ci = _row_ci(row)
+        ci["__ci__"] = True
+        usd, col = _row_cost(ci, cost_field)
+        if usd is None:
+            continue
+        totals["rows"] += 1
+        if col not in totals["cost_fields"]:
+            totals["cost_fields"].append(col)
+        cat, is_corr = charge_category(ci)
+        market = is_marketplace(ci)
+        if cat not in SPEND_CATEGORIES:
+            if market:
+                totals["excluded"][cat] += usd
+            continue
+        totals["all_spend"] += usd
+        if not market:
+            continue
+        totals["marketplace_rows"] += 1
+        if is_corr:
+            totals["corrections"] += usd
+
+        publisher = str(_first(ci, PUBLISHER_FIELDS)[0] or "(unknown publisher)").strip()
+        offer = str(_first(ci, OFFER_FIELDS)[0] or "(unknown offer)").strip()
+        plan = str(_first(ci, PLAN_FIELDS)[0] or "").strip()
+        host = _first(ci, ("HostProviderName",))[0]
+        key = (_norm_val(publisher), _norm_val(offer), _norm_val(plan))
+        entry = offers.setdefault(key, {
+            "publisher": publisher, "offer": offer, "plan": plan,
+            "host_provider": str(host).strip() if host else None,
+            "usd": 0.0, "categories": defaultdict(float), "owners": defaultdict(float),
+            "owner_raw": defaultdict(lambda: defaultdict(float)), "unowned_usd": 0.0,
+            "resources": defaultdict(float),
+        })
+        entry["usd"] += usd
+        entry["categories"][cat] += usd
+
+        rid = _first(ci, ("ResourceId", "InstanceId"))[0]
+        rid = str(rid).strip() if rid else None
+        if rid:
+            entry["resources"][rid] += usd
+        raw = None
+        if rid and _key(rid) in tags_by_id:
+            raw = _lookup_tag(tags_by_id[_key(rid)], dim)
+        if raw is None:
+            raw = _lookup_tag(_tags_ci(_row_tags(ci)), dim)
+        if raw is None and rid and inherited_by_scope:
+            raw, _ = _inherited_value(rid, inherited_by_scope, dim)
+        if raw is None:
+            entry["unowned_usd"] += usd
+        else:
+            norm = _norm_val(raw)
+            entry["owners"][norm] += usd
+            entry["owner_raw"][norm][str(raw).strip()] += abs(usd)
+    return offers, totals
+
+
+def _owner_display(entry, norm):
+    return max(entry["owner_raw"][norm].items(), key=lambda kv: (kv[1], kv[0]))[0]
+
+
+def _delta_pct(cur, prev):
+    return round(100.0 * (cur - prev) / prev, 1) if prev else None
+
+
+def marketplace_spend(
+    rows,
+    *,
+    previous_rows=None,
+    tags=None,
+    dimension: str = DEFAULT_DIMENSION,
+    inherited_tags=None,
+    cost_field=None,
+    min_delta_usd: float = 10.0,
+    increase_pct: float = 25.0,
+    top_n: int = 25,
+):
+    """Licensing & SaaS view: third-party Marketplace spend by publisher / offer / plan (pure, offline).
+
+    rows / previous_rows  cost rows for the current and (optional) previous month: projected or raw
+                          UsageDetails, Cost Management export rows, or FOCUS 1.0-1.3 rows
+    tags                  optional {resourceId: {tagKey: tagVal}} (Resource Graph); falls back to the
+                          row's own Tags, then `inherited_tags` (resource group, then subscription)
+    dimension             ownership tag key (default "team"); no value -> "(unallocated)" (unowned)
+    cost_field            force one cost column; default picks the first of COST_FIELDS per row
+
+    Only Usage and Purchase charges (FOCUS ChargeCategory) count as spend; Credit / Tax / Adjustment
+    on Marketplace rows are reported in `excluded_usd`. Refunds (ChargeClass Correction) stay in
+    spend and are also summed in `corrections_usd`. Owner lookup mirrors allocate_costs.
+    """
+    tags_by_id = {_key(rid): _tags_ci(t) for rid, t in (tags or {}).items()}
+    inherited_by_scope = {
+        _scope_key(scope): _tags_ci(t) for scope, t in (inherited_tags or {}).items()
+    }
+    dim = str(dimension).strip()
+    cur, totals = _marketplace_aggregate(rows, tags_by_id, inherited_by_scope, dim, cost_field)
+    has_prev = previous_rows is not None
+    prev, prev_totals = (
+        _marketplace_aggregate(previous_rows, tags_by_id, inherited_by_scope, dim, cost_field)
+        if has_prev else ({}, None)
+    )
+
+    offers_out = []
+    by_publisher = {}
+    by_owner = {}
+    unowned = []
+    flags = []
+    for key in sorted(set(cur) | set(prev)):
+        c_entry = cur.get(key)
+        p_entry = prev.get(key)
+        base = c_entry or p_entry
+        c_usd = c_entry["usd"] if c_entry else 0.0
+        p_usd = p_entry["usd"] if p_entry else 0.0
+        delta = c_usd - p_usd
+        if not has_prev:
+            change = None
+        elif p_entry is None:
+            change = "new"
+        elif c_entry is None:
+            change = "removed"
+        elif abs(delta) < min_delta_usd:
+            change = "flat"
+        else:
+            change = "increased" if delta > 0 else "decreased"
+
+        owners = []
+        if c_entry:
+            owners = [
+                {"owner": _owner_display(c_entry, n), "usd": round(v, 2)}
+                for n, v in c_entry["owners"].items()
+            ]
+            owners.sort(key=lambda o: (-o["usd"], o["owner"]))
+        unowned_usd = c_entry["unowned_usd"] if c_entry else 0.0
+        resources = sorted((c_entry or {}).get("resources", {}).items(), key=lambda kv: -kv[1])
+        offer = {
+            "publisher": base["publisher"],
+            "offer": base["offer"],
+            "plan": base["plan"],
+            "host_provider": base["host_provider"],
+            "current_usd": round(c_usd, 2),
+            "previous_usd": round(p_usd, 2) if has_prev else None,
+            "delta_usd": round(delta, 2) if has_prev else None,
+            "delta_pct": _delta_pct(c_usd, p_usd) if has_prev else None,
+            "change": change,
+            "owner": owners[0]["owner"] if owners else UNOWNED_OWNER,
+            "owners": owners,
+            "unowned_usd": round(unowned_usd, 2),
+            "resource_count": len(resources),
+            "top_resources": [{"resourceId": r, "usd": round(v, 2)} for r, v in resources[:5]],
+            "charge_categories": {
+                k: round(v, 2) for k, v in sorted((c_entry or {}).get("categories", {}).items())
+            },
+        }
+        offers_out.append(offer)
+
+        pub = by_publisher.setdefault(_norm_val(base["publisher"]), {
+            "publisher": base["publisher"], "current_usd": 0.0, "previous_usd": 0.0, "offer_count": 0,
+        })
+        pub["current_usd"] += c_usd
+        pub["previous_usd"] += p_usd
+        pub["offer_count"] += 1
+
+        for entry, field in ((c_entry, "current_usd"), (p_entry, "previous_usd")):
+            if not entry:
+                continue
+            for norm, v in entry["owners"].items():
+                o = by_owner.setdefault(norm, {"owner": _owner_display(entry, norm),
+                                               "current_usd": 0.0, "previous_usd": 0.0})
+                o[field] += v
+            if entry["unowned_usd"]:
+                o = by_owner.setdefault(None, {"owner": UNOWNED_OWNER,
+                                               "current_usd": 0.0, "previous_usd": 0.0})
+                o[field] += entry["unowned_usd"]
+
+        if unowned_usd > 0:
+            unowned.append({
+                "publisher": base["publisher"], "offer": base["offer"], "plan": base["plan"],
+                "usd": round(unowned_usd, 2),
+                "resourceIds": [r for r, _ in resources[:5]],
+            })
+            flags.append({"type": "unowned", "publisher": base["publisher"], "offer": base["offer"],
+                          "plan": base["plan"], "usd": round(unowned_usd, 2),
+                          "message": f"No '{dim}' owner for {base['publisher']} / {base['offer']} spend"})
+        if change == "new" and c_usd >= min_delta_usd:
+            flags.append({"type": "new_offer", "publisher": base["publisher"], "offer": base["offer"],
+                          "plan": base["plan"], "usd": round(c_usd, 2),
+                          "message": f"New Marketplace spend: {base['publisher']} / {base['offer']}"})
+        elif change == "increased" and p_usd > 0 and 100.0 * delta / p_usd >= increase_pct:
+            flags.append({"type": "increase", "publisher": base["publisher"], "offer": base["offer"],
+                          "plan": base["plan"], "usd": round(delta, 2),
+                          "message": f"{base['publisher']} / {base['offer']} up "
+                                     f"{_delta_pct(c_usd, p_usd)}% month over month"})
+
+    offers_out.sort(key=lambda o: (-o["current_usd"], o["publisher"], o["offer"], o["plan"]))
+    publishers = sorted(
+        ({
+            "publisher": p["publisher"],
+            "current_usd": round(p["current_usd"], 2),
+            "previous_usd": round(p["previous_usd"], 2) if has_prev else None,
+            "delta_usd": round(p["current_usd"] - p["previous_usd"], 2) if has_prev else None,
+            "delta_pct": _delta_pct(p["current_usd"], p["previous_usd"]) if has_prev else None,
+            "offer_count": p["offer_count"],
+        } for p in by_publisher.values()),
+        key=lambda p: (-p["current_usd"], p["publisher"]),
+    )
+    owners_out = sorted(
+        ({
+            "owner": o["owner"],
+            "current_usd": round(o["current_usd"], 2),
+            "previous_usd": round(o["previous_usd"], 2) if has_prev else None,
+            "delta_usd": round(o["current_usd"] - o["previous_usd"], 2) if has_prev else None,
+        } for o in by_owner.values()),
+        key=lambda o: (-o["current_usd"], o["owner"]),
+    )
+    unowned.sort(key=lambda u: (-u["usd"], u["publisher"], u["offer"]))
+    flag_rank = {"unowned": 0, "new_offer": 1, "increase": 2}
+    flags.sort(key=lambda f: (flag_rank[f["type"]], -abs(f["usd"]), f["publisher"], f["offer"]))
+
+    m_cur = sum(e["usd"] for e in cur.values())
+    m_prev = sum(e["usd"] for e in prev.values())
+    unowned_total = sum(e["unowned_usd"] for e in cur.values())
+    warnings = []
+    if len(totals["cost_fields"]) > 1:
+        warnings.append("Rows mixed cost columns " + ", ".join(totals["cost_fields"])
+                        + "; pass cost_field= to force one currency basis.")
+    if totals["rows"] and not totals["marketplace_rows"]:
+        warnings.append("No Marketplace rows found; check that the projection kept "
+                        "publisherType / publisherName (or FOCUS ServiceProviderName).")
+    return {
+        "capability": "Licensing & SaaS",
+        "dimension": dim,
+        "total_usd": round(totals["all_spend"], 2),
+        "marketplace_usd": round(m_cur, 2),
+        "marketplace_pct": _pct(m_cur, totals["all_spend"]),
+        "previous_marketplace_usd": round(m_prev, 2) if has_prev else None,
+        "delta_usd": round(m_cur - m_prev, 2) if has_prev else None,
+        "delta_pct": _delta_pct(m_cur, m_prev) if has_prev else None,
+        "unowned_usd": round(unowned_total, 2),
+        "unowned_pct": _pct(unowned_total, m_cur),
+        "publishers": publishers[:top_n],
+        "offers": offers_out[:top_n],
+        "by_owner": owners_out,
+        "unowned": unowned[:top_n],
+        "flags": flags,
+        "excluded_usd": {k: round(v, 2) for k, v in sorted(totals["excluded"].items())},
+        "corrections_usd": round(totals["corrections"], 2),
+        "rows": totals["rows"],
+        "marketplace_rows": totals["marketplace_rows"],
+        "cost_fields": totals["cost_fields"],
+        "warnings": warnings,
+    }

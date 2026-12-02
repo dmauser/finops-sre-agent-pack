@@ -1,6 +1,6 @@
 ---
 name: finops-cost-allocation
-description: Showback / cost allocation for Azure, read-only. Joins per-resource monthly cost (modern Consumption UsageDetails) with resource tags (Resource Graph) to attribute spend to an owner dimension (team / env / service / costCenter / app / owner), then surfaces the spend that has no owner — an explicit unallocated bucket, a ranked untagged-resource list, and tag-hygiene flags — using the bundled allocate.py with the runtime's sandbox Python tool. Use for "who owns this bill", showback/chargeback prep, and finding untagged spend.
+description: Showback / cost allocation for Azure, read-only. Joins per-resource monthly cost (modern Consumption UsageDetails) with resource tags (Resource Graph) to attribute spend to an owner dimension (team / env / service / costCenter / app / owner), then surfaces the spend that has no owner — an explicit unallocated bucket, a ranked untagged-resource list, and tag-hygiene flags — using the bundled allocate.py with the runtime's sandbox Python tool. Also gives a Licensing & SaaS view of third-party Marketplace spend (publisher / offer / plan, owner, month-over-month, unowned SaaS) and reads FOCUS 1.0–1.3 export rows. Use for "who owns this bill", showback/chargeback prep, finding untagged spend, and "what are we spending on Marketplace / SaaS".
 ---
 
 ## When to use this skill
@@ -210,6 +210,51 @@ match the allocation view; missing owner -> `(unallocated)`), and `movers` split
 Splitting a mover into **price vs usage** effects is out of scope (it needs quantity and unit price
 per meter); state that when asked.
 
+#### Optional: Licensing & SaaS view — Marketplace spend (`marketplace_spend`)
+
+FinOps Framework capability **Licensing & SaaS** (Optimize domain): third-party software bought
+through Microsoft Marketplace (SaaS subscriptions, VM-image software, managed apps) is billed on the
+Azure invoice but often has no owner tag, because SaaS resources (`Microsoft.SaaS/resources`) are
+created outside normal deployment pipelines. Label this spend as the **SaaS** FinOps Scope when the
+organization tracks Framework Scopes (Public Cloud, SaaS, Licensing, Data Center, AI, …) separately.
+
+Run the Step 1 UsageDetails pull with a projection that also keeps the publisher columns (missing
+properties come back `null`, which is harmless):
+
+```
+--query "{value: value[].{id: id, date: properties.date, cost: properties.costInUSD, costInBillingCurrency: properties.costInBillingCurrency, chargeType: properties.chargeType, resourceId: properties.resourceId, publisherType: properties.publisherType, publisherName: properties.publisherName, planName: properties.planName, productOrderName: properties.productOrderName, product: properties.product, productName: properties.productName, tags: tags}, nextLink: nextLink}"
+```
+
+Pass the managed-scope `included_rows` (and, for month-over-month, the previous month's rows):
+
+```python
+from allocate import marketplace_spend
+mkt = marketplace_spend(rows, previous_rows=prev_rows, tags=tags, dimension=pick["dimension"],
+                        inherited_tags=rg_tags)
+result["marketplace"] = mkt
+```
+
+- **Detection** (`is_marketplace`): `publisherType == "Marketplace"` (Cost Management) or
+  `x_PublisherCategory == "Vendor"` (Microsoft FOCUS export) is decisive; otherwise a publisher that
+  is not Microsoft — FOCUS 1.3+ `ServiceProviderName`, else `PublisherName` — counts, because
+  Microsoft documents `PublisherType` as `Azure` for EA and pay-as-you-go rows. `ProviderName` and
+  `InvoiceIssuerName` are never used: Microsoft sets them to `Microsoft` on Marketplace rows too.
+- **Grouping**: publisher → offer (`productOrderName` / `x_SkuOrderName` / `product` /
+  `ProductName` / FOCUS `ChargeDescription`) → plan (`planName` / `x_SkuPlanName`).
+- **Owner**: Resource Graph tag → the row's own `tags` → `inherited_tags`, the same precedence as
+  `allocate_costs`. Spend with no owner is `unowned_usd` and gets an `unowned` flag — call it out as
+  the SaaS tagging backlog (assign an owner tag on the SaaS resource or its resource group).
+- **Charge handling**: only FOCUS `ChargeCategory` `Usage` and `Purchase` count; Marketplace
+  `Credit` / `Tax` / `Adjustment` go to `excluded_usd`. Refunds (`ChargeClass` `Correction`) stay in
+  spend and are also summed in `corrections_usd`.
+- **Month over month**: with `previous_rows`, each offer gets `previous_usd`, `delta_usd`,
+  `delta_pct`, and `change` (`new` / `removed` / `increased` / `decreased` / `flat` below
+  `min_delta_usd`); `new_offer` and `increase` (≥ `increase_pct`, default 25%) flags are added.
+- Report a **Licensing & SaaS** section: Marketplace total and share of spend, top publishers and
+  offers with owner and change, and the unowned list. Recommend owner tags and license / seat reviews
+  with the vendor only — the agent never cancels, changes plans, or edits tags. Seat utilization and
+  Microsoft 365 / per-user licensing are out of scope (not in Azure cost data); say so when asked.
+
 ### Step 4 — Report
 
 Produce, for the chosen dimension: a **showback table** (owner, monthly $, % of total, resource
@@ -219,7 +264,8 @@ count) with the **total** and the **unallocated** row called out explicitly; a *
 recommendation); an **untagged-spend** section (total $ + top resources to tag — resources with no
 tags at all); and **tag-hygiene** warnings. When inheritance is used, call out the
 "allocated via inheritance" amount; when a shared split is used, show direct, shared, and
-fully-loaded columns plus any undistributed amount. Recommend tagging actions only — never modify tags. If
+fully-loaded columns plus any undistributed amount. When `marketplace_spend` ran, add the
+**Licensing & SaaS** section and list unowned Marketplace spend with the untagged spend. Recommend tagging actions only — never modify tags. If
 cost was partial (Step 1 truncation), say so at the top. If everything is allocated and there is no
 untagged spend, say so in one line.
 
@@ -229,7 +275,7 @@ After reporting, refresh the shared Live Report `FinOps: Cost Allocation` so the
 
 1. Save only when the run covered the full effective managed scope without a user scope override. Otherwise say the shared report was not refreshed and offer to save under a distinct name such as `FinOps: Cost Allocation (<scope>)`. Skip when the user asks not to save.
 2. Call ListReports; call GetReport and reuse the exact-name report's `reportId`, or create it if absent.
-3. Load `finops-report-renderer`, its SKILL.md, exact `models.py`, and exact `render.py`. With `datetime.now(timezone.utc)`, call `build_cost_allocation_model(allocate_costs_result, ...)` with `partial`, warnings, and scope coverage; do not construct the model or HTML by hand. Add `month_over_month(...)` output under the `month_over_month` key when you computed it. Run `write_report(model, "finops-cost-allocation.html")`.
+3. Load `finops-report-renderer`, its SKILL.md, exact `models.py`, and exact `render.py`. With `datetime.now(timezone.utc)`, call `build_cost_allocation_model(allocate_costs_result, ...)` with `partial`, warnings, and scope coverage; do not construct the model or HTML by hand. Add `month_over_month(...)` output under the `month_over_month` key and `marketplace_spend(...)` output under the `marketplace` key when you computed them. Run `write_report(model, "finops-cost-allocation.html")`.
 4. SaveReport the static file with `allowedTools: []`, name `FinOps: Cost Allocation`, and the reused `reportId`. Return the saved report id and version. A report-tool failure never suppresses the analysis result.
 ## Microsoft allocation guidance
 
@@ -254,20 +300,53 @@ Last reviewed: 2026-10-23.
 This pack uses the **Consumption UsageDetails** API (read-only GET) today. For large estates —
 Enterprise Agreement / Microsoft Customer Agreement billing scopes, many subscriptions, or row
 counts where paging UsageDetails is slow or hits 413s — the recommended source is a **Cost Management
-export** in the **FOCUS** format (FOCUS 1.0 cost and usage dataset) delivered on a schedule to a
-storage account. Aggregate the export rows to the same `{resourceId: usd}` / `{resourceId: tags}`
-inputs and the module works unchanged.
+export** in the **FOCUS** format ("Cost and usage details (FOCUS)" dataset, EA and MCA; Microsoft's
+current schema version is **1.2-preview**, which also keeps a 1.0 / 1.0r2 option) delivered on a
+schedule to a storage account. Pass the export rows to `costs_from_rows(rows)` to get the same
+`{resourceId: usd}` input (credits, tax, and adjustments are reported separately, never allocated),
+parse `Tags` for the `{resourceId: tags}` input, and the module works unchanged.
+`marketplace_spend(rows)` reads the same rows directly.
 
-| FOCUS 1.0 column | Field this skill expects | Notes |
+| FOCUS 1.2 column (Microsoft export) | Field this skill expects | Notes |
 |------------------|--------------------------|-------|
-| `EffectiveCost` | amortized cost (UsageDetails `metric=AmortizedCost` `cost`) | Preferred for showback; spreads reservation / savings-plan purchases |
-| `BilledCost` | actual cost (`metric=ActualCost`) | Matches the invoice |
+| `x_EffectiveCostInUsd` | `cost` (UsageDetails `costInUSD`, amortized) | Preferred by `costs_from_rows` so totals stay in USD like UsageDetails |
+| `EffectiveCost` | amortized cost in billing currency | Preferred for showback; spreads reservation / savings-plan purchases |
+| `BilledCost` / `x_BilledCostInUsd` | actual cost (`metric=ActualCost`) | Matches the invoice |
 | `ResourceId` | `resourceId` (key of `costs` / `tags`) | Matched case-insensitively |
-| `Tags` | `tags` | JSON object; parse to a dict |
-| `ServiceName` | `meterCategory`-style service grouping | Approximate equivalent, not identical values |
+| `Tags` | `tags` | JSON object; parse to a dict (`_row_tags` also accepts the brace-less export form) |
+| `ServiceName` / `x_SkuMeterCategory` | `meterCategory`-style service grouping | Approximate equivalent, not identical values |
 | `ChargePeriodStart` | `date` | Day granularity for daily exports |
-| `ChargeCategory` = `Credit` / `Adjustment` | credits / refunds (negative rows) | Keep out of allocation totals or report separately, as `summarize_credits` does for anomalies |
-| `BillingCurrency` | `billingCurrencyCode` | FOCUS costs are in billing currency |
+| `ChargeCategory` | `chargeType` | `Usage` / `Purchase` are spend; `Credit` / `Tax` / `Adjustment` are kept out of allocation totals (`costs_from_rows` reports them in `excluded_usd`) |
+| `ChargeClass` = `Correction` | `chargeType` = `Refund` | Corrections to a prior period; kept in spend and summed in `corrections_usd` |
+| `PublisherName`, `x_PublisherCategory` (`Cloud Provider` / `Vendor`), `x_SkuPlanName`, `x_SkuOrderName` | `publisherName`, `publisherType`, `planName`, `productOrderName` | Marketplace detection and grouping for `marketplace_spend` |
+| `x_ResourceGroupName`, `SubAccountId` | `resourceGroup`, `subscriptionId` | Use for managed-scope filtering |
+| `BillingCurrency` | `billingCurrencyCode` | FOCUS costs are in billing currency (the `x_…InUsd` columns are USD) |
+
+**FOCUS 1.3 / 1.4 (spec published; not yet in Microsoft's export as of the last review).** The
+row helpers already accept these names, so a newer export needs no code change:
+
+- `ServiceProviderName` (the seller — in marketplace scenarios the vendor, not the marketplace) and
+  `HostProviderName` (who hosts the underlying infrastructure) replace `ProviderName` /
+  `PublisherName`, which were deprecated in 1.3 and **removed in 1.4**. `marketplace_spend` prefers
+  `ServiceProviderName` and reports `HostProviderName` as `host_provider`; `InvoiceIssuerName` stays
+  the invoicing entity (Microsoft for Marketplace purchases) and is not used as the publisher.
+- Split-cost allocation columns `AllocatedMethodId`, `AllocatedMethodDetails`, `AllocatedResourceId`,
+  `AllocatedResourceName`, `AllocatedTags`: when a data generator has already split a shared charge,
+  allocate on `AllocatedResourceId` / `AllocatedTags` instead of re-splitting it with `shared=`.
+  (Cost Management's own cost allocation rules show up today as `x_CostAllocationRuleName`.)
+- `ContractApplied` (JSON; reformatted in 1.4) links a cost row to a **ContractCommitment** dataset
+  (`ContractCommitmentId`, `ContractCommitmentType`, `ContractCommitmentCategory`,
+  `ContractCommitmentCost`, `ContractCommitmentQuantity`, `ContractCommitmentUnit`,
+  `ContractCommitmentPeriodStart` / `End`, `ContractId`, `ContractPeriodStart` / `End`) — useful for
+  MACC-style commitment burn-down, which is outside this skill.
+- 1.4 adds `InvoiceDetail` and `BillingPeriod` datasets for invoice reconciliation (chargeback
+  reconciliation; outside this skill).
+
+Sources: Microsoft Learn "FOCUS cost and usage details file schema" (version 1.2-preview) and
+"Convert Cost Management data to FOCUS"; FOCUS spec `CHANGELOG.md` (v1.3 Dec 2025, v1.4 Jun 2026),
+`serviceprovidername.md`, `hostprovidername.md`, and `marketplace_purchases.md` in
+github.com/FinOps-Open-Cost-and-Usage-Spec/FOCUS_Spec; https://focus.finops.org. Last reviewed:
+2026-12-02. Re-check the Microsoft schema index before relying on a 1.3+ export.
 
 Guidance (not something the current read-only tool set does automatically):
 

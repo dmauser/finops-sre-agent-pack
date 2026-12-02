@@ -191,3 +191,118 @@ def test_min_monthly_savings_filters_cheap_known_findings():
     b = _row("microsoft.network/publicipaddresses", "unknown")
     result = find([a, b], costs={a["id"]: 1.0}, min_monthly_savings=2.0, as_of=TODAY)
     assert _kinds(result) == {"unknown": "orphan"}
+
+
+GIB = 1024 ** 3
+PRICES = {"capacityPerGBMonth": {"Hot": 0.02, "Cool": 0.01, "Cold": 0.004, "Archive": 0.001},
+          "readPerGB": {"Cool": 0.01, "Cold": 0.03, "Archive": 0.02}}
+
+
+def _sa(name, sku="Standard_LRS", kind="StorageV2", tags=None, props=None):
+    row = {"id": f"{RG}/Microsoft.Storage/storageAccounts/{name}",
+           "type": "microsoft.storage/storageaccounts", "kind": kind,
+           "sku": {"name": sku}, "properties": props or {"accessTier": "Hot"}}
+    if tags is not None:
+        row["tags"] = tags
+    return row
+
+
+def _metrics(hot_gb, egress_gb, window=30, **extra):
+    m = {"blobCapacityByTierBytes": {"Hot": hot_gb * GIB}, "egressBytes": egress_gb * GIB,
+         "windowDays": window}
+    m.update(extra)
+    return m
+
+
+def _storage(result, category):
+    return [f for f in result["findings"]
+            if (f.get("storage") or {}).get("category") == category]
+
+
+def test_storage_tiering_targets_savings_and_guards():
+    cool, cold, arch, zrs, busy, small, prem = (
+        _sa("cool"), _sa("cold"), _sa("arch"), _sa("zrs", sku="Standard_ZRS"),
+        _sa("busy"), _sa("small"), _sa("prem", sku="Premium_LRS", kind="BlockBlobStorage"))
+    metrics = {
+        cool["id"]: _metrics(1000, 50),          # 5% read -> Cool
+        cold["id"]: _metrics(1000, 10, window=15),  # 2%/month after scaling -> Cold
+        arch["id"]: _metrics(1000, 0.5),         # 0.05% read, LRS -> Archive
+        zrs["id"]: _metrics(1000, 0.5),          # ZRS cannot Archive -> Cold
+        busy["id"]: _metrics(1000, 500),         # 50% read -> no tiering
+        small["id"]: _metrics(10, 0),            # below min_hot_gb
+        prem["id"]: _metrics(1000, 0),           # premium -> no tiering
+    }
+    result = find([cool, cold, arch, zrs, busy, small, prem], storage_metrics=metrics,
+                  storage_prices=PRICES, as_of=TODAY)
+    tiers = {f["resourceId"].rsplit("/", 1)[-1]: f["storage"]["recommendedTier"]
+             for f in _storage(result, "storage-tiering")}
+    assert tiers == {"cool": "Cool", "cold": "Cold", "arch": "Archive", "zrs": "Cold"}
+    by = {f["resourceId"].rsplit("/", 1)[-1]: f for f in _storage(result, "storage-tiering")}
+    s = by["cool"]["storage"]
+    assert s["capacitySavings"] == 10.0 and s["retrievalCost"] == 0.5
+    assert s["netMonthlySavings"] == 9.5 and s["minRetentionDays"] == 30
+    assert by["arch"]["storage"]["minRetentionDays"] == 180
+    assert "Smart tier" in by["zrs"]["recommendedAction"]
+    assert all(f["kind"] == "review" and f["estMonthlySavings"] is None
+               for f in result["findings"])
+    assert result["headline"]["potential_monthly_savings"] == 0.0
+    assert result["headline"]["storage_tiering_monthly_savings"] == round(
+        sum(f["storage"]["netMonthlySavings"] for f in by.values()), 2)
+
+
+def test_storage_tiering_never_fabricates_prices_and_respects_churn():
+    a = _sa("a")
+    churn = _sa("churn")
+    metrics = {a["id"]: _metrics(1000, 0.5),
+               churn["id"]: _metrics(1000, 0.5, ingressBytes=500 * GIB)}
+    result = find([a, churn], storage_metrics=metrics, as_of=TODAY)
+    by = {f["resourceId"].rsplit("/", 1)[-1]: f["storage"]
+          for f in _storage(result, "storage-tiering")}
+    assert by["churn"]["recommendedTier"] == "Cool"
+    assert by["a"]["netMonthlySavings"] is None and by["a"]["capacitySavings"] is None
+    assert result["headline"]["storage_tiering_unknown_count"] == 2
+    assert any("storage_prices" in w for w in result["warnings"])
+
+    # Read cost known to exceed capacity savings -> no tiering recommendation.
+    pricey = {"capacityPerGBMonth": {"Hot": 0.02, "Cool": 0.019}, "readPerGB": {"Cool": 1.0}}
+    hot_read = {a["id"]: _metrics(1000, 50)}
+    assert _storage(find([a], storage_metrics=hot_read, storage_prices=pricey, as_of=TODAY),
+                    "storage-tiering") == []
+
+
+def test_storage_lifecycle_and_access_tracking():
+    none, tracked, ok, unknown = _sa("none"), _sa("tracked"), _sa("ok"), _sa("unknown")
+    rule = {"policy": {"rules": [{"name": "r", "enabled": True, "type": "Lifecycle"}]}}
+    metrics = {
+        none["id"]: {"managementPolicy": None, "lastAccessTimeTracking": False},
+        tracked["id"]: {"managementPolicy": rule, "lastAccessTimeTracking": False},
+        ok["id"]: {"managementPolicy": rule, "lastAccessTimeTracking": True},
+        unknown["id"]: {},
+    }
+    result = find([none, tracked, ok, unknown], storage_metrics=metrics, as_of=TODAY)
+    by = {f["resourceId"].rsplit("/", 1)[-1]: f for f in _storage(result, "storage-lifecycle")}
+    assert set(by) == {"none", "tracked"}
+    assert "no lifecycle management policy" in by["none"]["reason"]
+    assert "no lifecycle" not in by["tracked"]["reason"]
+    assert by["tracked"]["storage"]["lifecyclePolicyRules"] == 1
+
+
+def test_storage_redundancy_flags_only_nonprod_geo():
+    rows = [_sa("dev-grs", sku="Standard_RAGRS", tags={"Environment": "Dev"}),
+            _sa("prod-grs", sku="Standard_GRS", tags={"env": "prod"}),
+            _sa("untagged-grs", sku="Standard_GZRS"),
+            _sa("dev-lrs", sku="Standard_LRS", tags={"env": "dev"})]
+    result = find(rows, as_of=TODAY)
+    flagged = [f["resourceId"].rsplit("/", 1)[-1] for f in _storage(result, "storage-redundancy")]
+    assert flagged == ["dev-grs"]
+    assert any("no storage_metrics" in w for w in result["warnings"])
+
+
+def test_storage_noncurrent_accumulation():
+    a, b = _sa("a"), _sa("b")
+    metrics = {a["id"]: {"noncurrentBytes": 400 * GIB, "totalBlobBytes": 1000 * GIB,
+                         "versioningEnabled": True, "deleteRetentionDays": 365},
+               b["id"]: {"noncurrentBytes": 100 * GIB, "totalBlobBytes": 1000 * GIB}}
+    result = find([a, b], storage_metrics=metrics, as_of=TODAY)
+    [f] = _storage(result, "storage-retention")
+    assert f["resourceId"].endswith("/a") and f["storage"]["noncurrentShare"] == 0.4

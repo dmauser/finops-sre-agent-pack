@@ -21,6 +21,7 @@ SKILL_NAMES = {
     "finops-sre-agent",
     "finops-carbon-optimization",
     "finops-cost-vs-reliability",
+    "finops-cost-estimator",
 }
 
 
@@ -174,7 +175,7 @@ def test_usage_details_skills_delegate_page_assembly_to_code():
 
 def test_scheduled_templates_have_strict_dynamic_scope_preamble():
     templates = sorted((FINOPS / "scheduled-tasks").glob("*.yaml"))
-    assert len(templates) == 12
+    assert len(templates) == 13
 
     for path in templates:
         text = path.read_text()

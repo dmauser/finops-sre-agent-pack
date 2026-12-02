@@ -24,6 +24,7 @@ REPORT_TASKS = (
     "commitment-report-weekly.yaml",
     "cost-anomaly-daily.yaml",
     "monthly-finops-review.yaml",
+    "executive-value-report-quarterly.yaml",
 )
 PROMPT_TASK_IDS = {
     "ANOMALY_PROMPT": "cost-anomaly",
@@ -38,6 +39,7 @@ PROMPT_TASK_IDS = {
     "WASTE_REPORT_PROMPT": "waste-finder-report",
     "COMMITMENT_REPORT_PROMPT": "commitment-report",
     "MONTHLY_REVIEW_PROMPT": "monthly-finops-review",
+    "EXEC_VALUE_PROMPT": "executive-value-report",
 }
 UAMI_ID = (
     "/subscriptions/control/resourceGroups/agents/"
@@ -375,6 +377,7 @@ def test_task_prompts_delegate_detailed_scope_and_analysis_contracts():
         "SRE_AGENT_REPORT_PROMPT": ("finops-sre-agent", "sreagent.py"),
         "RELIABILITY_REPORT_PROMPT": ("finops-cost-vs-reliability", "reliability.py"),
         "MONTHLY_REVIEW_PROMPT": ("finops-kpi-scorecard", "scorecard.py"),
+        "EXEC_VALUE_PROMPT": ("finops-kpi-scorecard", "savings.py"),
     }
 
     for prompt_name, phrases in expected.items():
@@ -411,8 +414,8 @@ def test_package_readiness_includes_ten_skills_without_runtime_write_changes():
 
     assert '"finops-managed-scope",' in script
     assert '"finops-report-renderer",' in script
-    assert "All fifteen FinOps skills ready" in script
-    assert "Package: 15 skills" in script
+    assert "All sixteen FinOps skills ready" in script
+    assert "Package: 16 skills" in script
     assert "RunAzCliWriteCommands" not in script
     assert "older/incompatible runtime" not in script
 
@@ -431,6 +434,7 @@ def test_installer_live_report_prompts_use_deterministic_renderer():
         "COMMITMENT_REPORT_PROMPT": "build_commitment_model",
         "ANOMALY_PROMPT": "build_cost_anomaly_model",
         "MONTHLY_REVIEW_PROMPT": "build_monthly_review_model",
+        "EXEC_VALUE_PROMPT": "build_executive_value_model",
     }
     for prompt_name, adapter in adapters.items():
         prompt = _prompt(prompt_name)
@@ -468,6 +472,7 @@ def test_live_report_templates_use_deterministic_renderer():
         "commitment-report-weekly.yaml": "build_commitment_model",
         "cost-anomaly-daily.yaml": "build_cost_anomaly_model",
         "monthly-finops-review.yaml": "build_monthly_review_model",
+        "executive-value-report-quarterly.yaml": "build_executive_value_model",
     }
 
     for name in REPORT_TASKS:
@@ -527,7 +532,7 @@ def test_rightsizing_review_is_retired_and_merged_without_schedule_collisions():
     tasks = module.load_manifest()
     retired = module.load_retired_tasks()
 
-    assert len(tasks) == 12
+    assert len(tasks) == 13
     assert {task["id"] for task in retired} == {"rightsizing-review"}
     assert not (TASK_DIR / "rightsizing-weekly.yaml").exists()
     assert len({task["defaultCron"] for task in tasks}) == len(tasks)
@@ -617,7 +622,7 @@ def test_install_plan_reuses_one_list_and_verifies_retirement(tmp_path, monkeypa
 
     module.write_install_plan(existing, plan)
 
-    assert len((plan / "task-plan.tsv").read_text().splitlines()) == 12
+    assert len((plan / "task-plan.tsv").read_text().splitlines()) == 13
     assert (plan / "retired-plan.tsv").read_text().split("\x1f") == [
         "retired-1",
         "FinOps: Rightsizing Review (Weekly)\n",

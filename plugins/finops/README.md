@@ -1,6 +1,6 @@
 # FinOps Plugin
 
-FinOps capabilities for Azure SRE Agent, delivered as **fifteen skills + one agent + twelve scheduled tasks** —
+FinOps capabilities for Azure SRE Agent, delivered as **sixteen skills + one agent + thirteen scheduled tasks** —
 no changes to the SRE Agent product. The agent and every scheduled task use read-only Azure tools.
 Budget planning can produce a governed shell script for a human to review, save, and run manually;
 the agent never executes it.
@@ -44,6 +44,7 @@ introduces no SRE Agent runtime changes.
 | [`finops-for-ai`](skills/finops-for-ai/SKILL.md) | Attribute Azure AI spend per resource / model / service family from the existing UsageDetails pull. Scopes by **`ConsumedService == Microsoft.CognitiveServices`** (captures both classic Azure OpenAI `kind=OpenAI` **and** Azure AI Foundry `kind=AIServices` accounts — see the AI resource taxonomy note below) **plus `Microsoft.MachineLearningServices`** (Foundry hub/project compute, managed online endpoints, fine-tuning), splits token/model meters from compute meters, ranks top drivers, and emits light read-only hints. | ✅ Wave 3 — offline-tested |
 | [`finops-sre-agent`](skills/finops-sre-agent/SKILL.md) | **FinOps for Azure SRE Agent** — attribute Azure Agent Unit (AAU) spend per SRE Agent (`consumedService == Microsoft.App`, meter `SRE Agent Unit`), split fixed **always-on flow** (4 AAU/agent-hour until the agent is deleted — stopping does not end it) from token-metered **active flow** using each agent's read-only `dailyUsageDetails`, break active flow down by source (chat, scheduled tasks, incidents, Operations Hub incident analysis), rank the costliest threads, project month-end use against the monthly agent-unit limit, and flag deleted/stopped-but-billed, idle, and consolidation candidates. Read-only. | ✅ Wave 7 — validated live |
 | [`finops-cost-vs-reliability`](skills/finops-cost-vs-reliability/SKILL.md) | Join monthly UsageDetails cost with alerts (primary reliability pain), Resource Health unavailable/degraded events, and Advisor HighAvailability recommendations → per-resource ranking, per-service rollup, high-pain/low-spend HA investment candidates, and high-spend/no-pain verify-before-cutting hints. Read-only weighted-count scoring. | ✅ Wave 4 — offline-tested |
+| [`finops-cost-estimator`](skills/finops-cost-estimator/SKILL.md) | **Shift-left estimating** — prices a Terraform plan (`terraform show -json`), Bicep/ARM what-if, or simple resource list against the unauthenticated Azure Retail Prices API before deployment: monthly estimate at 730 hours, delta against the UsageDetails run-rate for modified/deleted resources, reservation and savings-plan prices for awareness, and cheaper regions/SKUs only when fetched price rows support them. No or ambiguous price match → `unknown`; unmapped types → `unmapped`; never guessed. Read-only. | ✅ offline-tested |
 | [`finops-carbon-optimization`](skills/finops-carbon-optimization/SKILL.md) | **Cloud sustainability** — Azure Carbon Optimization emissions (kgCO2e) for the managed scope: 12-month trend, month-over-month change, top resources/resource types/regions, largest increases, and subscription access gaps, linked to rightsizing and waste levers. The report API is a query POST the agent's read-only tool blocks, so `carbon.py` builds validated requests and a human-run read-only script, then analyzes the saved JSON. | ✅ Wave 8 — offline-tested |
 | [`finops-managed-scope`](skills/finops-managed-scope/SKILL.md) | Dynamically resolve the agent's subscription, resource-group, and management-group managed resources; enforce scheduled and interactive scope policy; filter UsageDetails; and report included/excluded/unattributed coverage | ✅ foundational guardrail — offline-tested |
 | [`finops-report-renderer`](skills/finops-report-renderer/SKILL.md) | Deterministically render the documented structured report model as escaped, CSP-compliant static HTML with metrics, warnings, tables, optional charts, and no Azure or connector calls | ✅ shared Live Report utility — offline-tested |
@@ -58,9 +59,9 @@ Last reviewed: 2026-10-23.
 | Domain | Capabilities | Skills |
 |--------|--------------|--------|
 | Understand usage and cost | Data ingestion, allocation, reporting and analytics, anomaly management | `finops-managed-scope` (data at scale), `finops-cost-allocation` (+ `microsoft-allocation-guidance.md`), `finops-cost-anomaly-detection`, `finops-report-renderer` |
-| Quantify business value | Planning and estimating, forecasting, budgeting, benchmarking, unit economics | `finops-kpi-scorecard` (forecast accuracy, benchmarks, + `microsoft-finops-practice.md`), `finops-budget-governance`, `finops-budget-editor` |
-| Optimize usage and cost | Architecting, workload optimization, rate optimization, licensing, sustainability | `finops-rightsizing-advisor`, `finops-waste-finder`, `finops-commitment-advisor`, `finops-for-ai`, `finops-sre-agent`, `finops-cost-vs-reliability`, `finops-carbon-optimization` |
-| Manage the FinOps practice | Iterations, operations, assessment, onboarding, policy and governance, chargeback | `finops-kpi-scorecard` (next-iteration focus, practice guide), `finops-cost-optimization-report`, the Monthly Review task |
+| Quantify business value | Planning and estimating, forecasting, budgeting, benchmarking, unit economics | `finops-kpi-scorecard` (forecast accuracy, benchmarks, + `microsoft-finops-practice.md`), `finops-budget-governance`, `finops-budget-editor`, `finops-cost-estimator` (pre-deployment planning and estimating) |
+| Optimize usage and cost | Architecting, workload optimization, rate optimization, licensing, sustainability | `finops-rightsizing-advisor`, `finops-waste-finder`, `finops-commitment-advisor`, `finops-for-ai`, `finops-sre-agent`, `finops-cost-vs-reliability`, `finops-carbon-optimization`, `finops-cost-estimator` (architecting and workload placement) |
+| Manage the FinOps practice | Iterations, operations, assessment, onboarding, policy and governance, chargeback | `finops-kpi-scorecard` (next-iteration focus, practice guide), `finops-cost-optimization-report`, the Monthly Review task, the quarterly Executive Value task (executive strategy alignment: ESR, realized savings, decisions needed) |
 
 ### Complementary Microsoft tools
 
@@ -110,8 +111,8 @@ All engineering waves (1–8) listed in the Skills table are built.
 ## Agent
 
 The API installer also creates **`finops-investigator`**, a standalone autonomous, read-only agent
-configured with the fifteen FinOps skills and the built-in Live Report authoring skill. It is the
-default execution target for all twelve scheduled tasks. Budget planning may return a human-run
+configured with the sixteen FinOps skills and the built-in Live Report authoring skill. It is the
+default execution target for all thirteen scheduled tasks. Budget planning may return a human-run
 script, but the agent and scheduled tasks never execute it. Existing agents are not modified.
 
 > **Installed the plugin from the portal and `/agent` doesn't list FinOps?** That is expected: an
@@ -243,6 +244,7 @@ Turn it into a running process with these SRE Agent features:
 | Practice | How to run it with SRE Agent |
 |----------|------------------------------|
 | **Monthly FinOps review** | `FinOps: Monthly Review (KPI Scorecard)` runs at 15:00 UTC on the 1st (`MONTHLY_REVIEW_CRON`). It returns the scorecard, governance checks, forecast, month-over-month movers, unit economics and one action list per owner, and emails `ALERT_EMAIL` when set. |
+| **Quarterly executive value** | `FinOps: Executive Value Report (Quarterly)` runs at 19:30 UTC on the 3rd of January, April, July and October (`EXEC_VALUE_CRON`). It returns spend vs budget and forecast, the unit-cost trend, the Effective Savings Rate, realized vs identified savings from the savings ledger, the decisions leadership needs to make, and the maturity posture, and emails `ALERT_EMAIL` when set. |
 | **Alert-triggered investigations** | Route Cost Management anomaly alerts, budget alerts (actual and forecast) and Azure Monitor alerts to an action group the agent receives as incidents. Add an incident response plan that matches them (title contains `budget` or `anomaly`) and hands them to `finops-investigator` to explain the drivers and route findings to owners. |
 | **Owner routing** | `route_to_owners` groups waste, rightsizing and anomaly findings by the `owner`/`team`/`costCenter`/`service`/`app` tag. Unrouted findings become a tag-governance action. |
 | **Governance checks** | The scorecard fails scopes with no budget and spend that is untagged or inconsistently tagged. Fix them with Azure Policy (`Require a tag`, `Inherit a tag from the resource group`) and `finops-budget-editor` (human-run). |
@@ -250,8 +252,8 @@ Turn it into a running process with these SRE Agent features:
 
 ## Install everything (recommended)
 
-This plugin ships as a **package**: one command installs the fifteen skills, the standalone
-`finops-investigator` agent, the twelve proactive scheduled tasks (each saves a Live Report; the anomaly task also
+This plugin ships as a **package**: one command installs the sixteen skills, the standalone
+`finops-investigator` agent, the thirteen proactive scheduled tasks (each saves a Live Report; the anomaly task also
 emails on a spike and the monthly review also emails the review), and (optionally) the RBAC grant. The tasks are all prefixed **`FinOps:`** and target
 `finops-investigator` by default.
 
@@ -301,7 +303,7 @@ portal's *Install from URL*; `deploy/deploy.sh` uses `direct`), `PLUGIN_PATH=plu
 (weekly Cost Optimization Live Report), `AI_REPORT_TASK_NAME`, `AI_REPORT_CRON="0 18 * * 1"`
 (weekly AI Spend Live Report), `SRE_AGENT_REPORT_TASK_NAME`, `SRE_AGENT_REPORT_CRON="30 18 * * 1"`
 (weekly SRE Agent Spend Live Report), `RELIABILITY_REPORT_TASK_NAME`, `RELIABILITY_REPORT_CRON="0 19 * * 1"`
-(weekly Cost vs Reliability Live Report), `ALLOCATION_REPORT_TASK_NAME`, `ALLOCATION_REPORT_CRON="30 15 * * 1"`$n(weekly Cost Allocation Live Report), `WASTE_REPORT_TASK_NAME`, `WASTE_REPORT_CRON="30 16 * * 1"`$n(weekly Waste Cleanup Live Report), `COMMITMENT_REPORT_TASK_NAME`, `COMMITMENT_REPORT_CRON="30 17 * * 1"`$n(weekly Commitments Live Report), `MONTHLY_REVIEW_TASK_NAME`, `MONTHLY_REVIEW_CRON="0 15 1 * *"`
+(weekly Cost vs Reliability Live Report), `ALLOCATION_REPORT_TASK_NAME`, `ALLOCATION_REPORT_CRON="30 15 * * 1"`$n(weekly Cost Allocation Live Report), `WASTE_REPORT_TASK_NAME`, `WASTE_REPORT_CRON="30 16 * * 1"`$n(weekly Waste Cleanup Live Report), `COMMITMENT_REPORT_TASK_NAME`, `COMMITMENT_REPORT_CRON="30 17 * * 1"`$n(weekly Commitments Live Report), `MONTHLY_REVIEW_TASK_NAME`, `MONTHLY_REVIEW_CRON="0 15 1 * *"`, `EXEC_VALUE_TASK_NAME`, `EXEC_VALUE_CRON="30 19 3 1,4,7,10 *"`$n(quarterly Executive Value Live Report)
 (monthly FinOps review), `REPORT_NAME`, `RIGHTSIZE_REPORT_NAME`,
 `BUDGET_REPORT_NAME`, `COST_OPT_NAME`, `AI_REPORT_NAME`, `SRE_AGENT_REPORT_NAME`, `RELIABILITY_REPORT_NAME`,
 `ALLOCATION_REPORT_NAME`, `WASTE_REPORT_NAME`, `COMMITMENT_REPORT_NAME`, `ANOMALY_REPORT_NAME`,
@@ -321,7 +323,7 @@ the target API's accepted enum is confirmed, set only `REPORT_MODEL_TIER`,
 `BUDGET_REPORT_MODEL_TIER`, or `AI_REPORT_MODEL_TIER`, respectively, and rerun the deterministic
 offline evaluation before comparing runtime, accuracy, and safety.
 
-The canonical definitions for all twelve active task names, descriptions, cron defaults, model-tier
+The canonical definitions for all thirteen active task names, descriptions, cron defaults, model-tier
 variables, tags, report-name variables, and prompt assets live in
 [`scheduled-tasks/task-manifest.json`](scheduled-tasks/task-manifest.json) and
 [`scheduled-tasks/prompts/`](scheduled-tasks/prompts/). The stdlib-only
@@ -384,7 +386,7 @@ What the API installer sets up:
 | **Skill** `finops-cost-vs-reliability` | the whole skill dir `skills/finops-cost-vs-reliability/` (SKILL.md + `reliability.py`) |
 | **Skill** `finops-carbon-optimization` | the whole skill dir `skills/finops-carbon-optimization/` (SKILL.md + `carbon.py`); carbon request builder, human-run read-only query script, and emissions analysis |
 | **Skill** `finops-managed-scope` | the whole skill dir `skills/finops-managed-scope/` (SKILL.md + dependency-free `scope.py`); live boundary resolution, fail-closed policy, filtering, and coverage reporting |
-| **Skill** `finops-report-renderer` | the whole skill dir `skills/finops-report-renderer/` (SKILL.md + `render.py`); deterministic structured-model-to-static-HTML rendering for all twelve Live Reports |
+| **Skill** `finops-report-renderer` | the whole skill dir `skills/finops-report-renderer/` (SKILL.md + `render.py`); deterministic structured-model-to-static-HTML rendering for all thirteen Live Reports |
 | **Scheduled task** `FinOps: Cost Anomaly Detection (Daily)` | daily scan from [`scheduled-tasks/cost-anomaly-daily.yaml`](scheduled-tasks/cost-anomaly-daily.yaml) — alerts only on a spike and always refreshes the `FinOps: Cost Anomalies` Live Report |
 | **Live Report** `FinOps: Cost Overview` (daily) | driven by [`scheduled-tasks/cost-overview-report-daily.yaml`](scheduled-tasks/cost-overview-report-daily.yaml) — a snapshot cost dashboard (total, daily trend, top services, top resource groups) in Operations Hub, re-versioned daily |
 | **Live Report** `FinOps: Rightsizing Savings` (weekly) | driven by [`scheduled-tasks/rightsizing-savings-report-weekly.yaml`](scheduled-tasks/rightsizing-savings-report-weekly.yaml) — one shared rightsizing pull updates the snapshot dashboard and delivers the ranked review by email when configured |
@@ -398,6 +400,7 @@ What the API installer sets up:
 | **Live Report** `FinOps: Waste Cleanup` (weekly) | driven by [`scheduled-tasks/waste-finder-report-weekly.yaml`](scheduled-tasks/waste-finder-report-weekly.yaml) — orphaned, idle, and stale resources with estimated monthly savings plus review-only items from `finops-waste-finder`; recommends only |
 | **Live Report** `FinOps: Commitments` (weekly) | driven by [`scheduled-tasks/commitment-report-weekly.yaml`](scheduled-tasks/commitment-report-weekly.yaml) — reservation and savings plan purchase recommendations, coverage, unused commitment, utilization and expiry risks, and Azure Hybrid Benefit candidates from `finops-commitment-advisor`; recommends only |
 | **Live Report** `FinOps: Monthly Review` (monthly) | driven by the `FinOps: Monthly Review (KPI Scorecard)` task in [`scheduled-tasks/monthly-finops-review.yaml`](scheduled-tasks/monthly-finops-review.yaml) — KPI scorecard, governance checks, forecast, month-over-month variance by owner, top resource movers, unit economics, and owner action lists from `finops-kpi-scorecard`, re-versioned monthly and also emailed when `ALERT_EMAIL` is set |
+| **Live Report** `FinOps: Executive Value` (quarterly) | driven by the `FinOps: Executive Value Report (Quarterly)` task in [`scheduled-tasks/executive-value-report-quarterly.yaml`](scheduled-tasks/executive-value-report-quarterly.yaml) — spend vs plan, unit-cost trend, Effective Savings Rate, realized savings and the savings ledger, decisions needed, and maturity posture from `finops-kpi-scorecard` (`scorecard.py` + `savings.py`), re-versioned quarterly and also emailed when `ALERT_EMAIL` is set |
 | **RBAC** | Reader on the exact agent ARM resource; optionally Cost Management Reader on each required UsageDetails transport scope when `MI_OBJECT_ID` is set |
 
 The agent is upserted separately from the plugin installation because the runtime plugin importer
@@ -419,7 +422,7 @@ form. Manage it with `srectl scheduledtask list|pause|resume|get`.
 
 ## Live Reports (Operations Hub)
 
-The pack also installs twelve **Live Reports** — self-contained HTML dashboards that appear in
+The pack also installs thirteen **Live Reports** — self-contained HTML dashboards that appear in
 **Operations Hub → Live Reports**:
 
 - **`FinOps: Cost Overview`** (daily) — total spend, daily-spend trend, top services, and top
@@ -464,6 +467,11 @@ The pack also installs twelve **Live Reports** — self-contained HTML dashboard
   indication, KPI scorecard with tag and budget governance checks, month-end forecast vs budget,
   month-over-month variance by owner, top resource movers, unit economics, SRE Agent spend, and per-owner action
   lists from the `finops-kpi-scorecard` skill.
+- **`FinOps: Executive Value`** (quarterly, 3rd of Jan/Apr/Jul/Oct at 19:30 UTC) — spend vs budget,
+  forecast and prior quarter, unit-cost trend, Effective Savings Rate, realized vs identified
+  savings with the recommendation lifecycle ledger, decisions needed with owner and impact, and the
+  maturity posture, from the `finops-kpi-scorecard` skill (FinOps Framework executive strategy
+  alignment).
 
 When one of these report skills runs from chat for the full managed scope, it also saves (a new
 version of) the same Live Report. Chat runs with a narrower scope or user overrides offer a
@@ -487,7 +495,7 @@ settles roughly daily, so daily/weekly refresh matches the data's freshness.
 > **Requires Live Reports enabled on the agent** (first-party + Operations Hub; feature flag
 > `EnableLiveReports`). Where it isn't enabled, report saves do not refresh dashboards. The merged
 > rightsizing task still completes its scheduled result/email delivery after a report-tool failure;
-> anomaly delivery, the monthly review, and all fifteen skills are unaffected.
+> anomaly delivery, the monthly review, and all sixteen skills are unaffected.
 
 ### Manual scheduled tasks
 
@@ -522,7 +530,7 @@ no Live Report or email review refreshes.
    | `description`, `modelTier` | description / model, where the form offers them | as rendered |
 
    Leave **Date range** open-ended and **Run limit** unset, or the report stops refreshing when
-   either ends. Create all twelve tasks, or at least the reports you use. Copy the instructions
+   either ends. Create all thirteen tasks, or at least the reports you use. Copy the instructions
    exactly: they carry the fail-closed managed-scope preamble, the report name that `SaveReport`
    versions, and the delivery rules. Keep the rendered task names too.
 

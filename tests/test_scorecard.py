@@ -151,6 +151,9 @@ def _healthy_inputs():
         managed_scopes=[f"{sub}/resourceGroups/app"],
         prior_forecast=9500,
         actual_spend=10000,
+        effective_savings={"available": True, "esr_pct": 25.0, "savings_usd": 2500},
+        savings_ledger={"summary": {"realization_rate_pct": 90.0, "realized_monthly_usd": 450,
+                                    "identified_usd": 300}},
         as_of=date(2025, 7, 1),
     )
 
@@ -167,6 +170,35 @@ def test_scorecard_all_pass_is_run_maturity():
     assert values["forecast_vs_budget_pct"] == 83.3
     assert values["anomaly_impact_pct"] == 0.0  # drops do not count against the KPI
     assert values["waste_pct"] == 3.0
+
+
+@pytest.mark.parametrize("esr, realization, statuses", [
+    (12.0, 60.0, ("warn", "warn")),
+    (5.0, 40.0, ("fail", "fail")),
+])
+def test_scorecard_value_kpis_and_benchmarks(esr, realization, statuses):
+    card = sc.kpi_scorecard(
+        effective_savings={"available": True, "esr_pct": esr, "savings_usd": 1200},
+        savings_ledger={"summary": {"realization_rate_pct": realization,
+                                    "realized_monthly_usd": 300, "identified_usd": 500}},
+    )
+    by_id = {k["id"]: k for k in card["kpis"]}
+    assert (by_id["effective_savings_rate_pct"]["status"],
+            by_id["savings_realization_pct"]["status"]) == statuses
+    benchmarks = {b["id"]: b["value"] for b in card["benchmarks"]}
+    assert benchmarks["realized_savings_monthly_usd"] == 300
+    assert benchmarks["identified_savings_monthly_usd"] == 500
+    assert benchmarks["effective_savings_usd"] == 1200
+
+
+def test_scorecard_unavailable_esr_and_open_only_ledger_are_unknown():
+    card = sc.kpi_scorecard(
+        effective_savings={"available": False, "esr_pct": None},
+        savings_ledger={"summary": {"realization_rate_pct": None, "identified_usd": 500}},
+    )
+    by_id = {k["id"]: k["status"] for k in card["kpis"]}
+    assert by_id["effective_savings_rate_pct"] == "unknown"
+    assert by_id["savings_realization_pct"] == "unknown"
 
 
 def test_scorecard_no_inputs_is_unknown():
@@ -271,7 +303,9 @@ def test_scorecard_benchmarks_and_next_iteration_focus():
     inputs["prior_forecast"] = 7000
     card = sc.kpi_scorecard(**inputs)
     bench = {b["id"]: b["value"] for b in card["benchmarks"]}
-    assert bench == {"anomaly_count": 1, "anomaly_impact_usd": 40.0, "advisor_cost_score": 72.5}
+    assert bench == {"anomaly_count": 1, "anomaly_impact_usd": 40.0, "advisor_cost_score": 72.5,
+                     "effective_savings_usd": 2500.0, "identified_savings_monthly_usd": 300.0,
+                     "realized_savings_monthly_usd": 450.0}
     assert card["next_iteration_focus"][:2] == ["Allocation", "Forecasting"]
     assert len(card["next_iteration_focus"]) <= 3
     healthy = sc.kpi_scorecard(**_healthy_inputs())

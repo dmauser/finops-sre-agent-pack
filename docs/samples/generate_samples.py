@@ -31,6 +31,8 @@ waste = _load("sample_waste", "finops-waste-finder", "waste.py")
 commit = _load("sample_commit", "finops-commitment-advisor", "commit.py")
 detect = _load("sample_detect", "finops-cost-anomaly-detection", "detect.py")
 summarize = _load("sample_summarize", "finops-cost-optimization-report", "summarize.py")
+savings = _load("sample_savings", "finops-kpi-scorecard", "savings.py")
+lifecycle = _load("sample_lifecycle", "finops-cost-anomaly-detection", "lifecycle.py")
 
 SUB = "/subscriptions/00000000-0000-0000-0000-000000000000"
 AS_OF = date(2026, 10, 23)
@@ -213,6 +215,20 @@ def allocation_result():
     previous = {k: v * (0.82 if k in (AOAI, FOUNDRY) else 0.97) for k, v in COSTS.items()}
     result["month_over_month"] = allocate.month_over_month(
         COSTS, previous, dimension_tags=TAGS, dimension="team")
+    saas = rid("rg-observability", "Microsoft.SaaS/resources", "datadog-contoso")
+    search = rid("rg-search", "Microsoft.SaaS/resources", "elastic-cloud")
+    market = [{"resourceId": k, "costInUSD": v, "publisherType": "Azure", "chargeType": "Usage"}
+              for k, v in COSTS.items()]
+    prev_market = [dict(r, costInUSD=round(r["costInUSD"] * 0.97, 2)) for r in market]
+    for rows, scale in ((market, 1.0), (prev_market, 0.7)):
+        rows.append({"resourceId": saas, "costInUSD": round(1840.0 * scale, 2),
+                     "publisherType": "Marketplace", "publisherName": "Datadog",
+                     "planName": "pro", "productOrderName": "Datadog Pro", "chargeType": "Usage"})
+    market.append({"resourceId": search, "costInUSD": 420.0, "publisherType": "Marketplace",
+                   "publisherName": "Elastic", "planName": "standard",
+                   "productOrderName": "Elastic Cloud", "chargeType": "Usage"})
+    result["marketplace"] = allocate.marketplace_spend(
+        market, previous_rows=prev_market, tags={saas: {"team": "platform-sre"}}, dimension="team")
     return result
 
 
@@ -237,13 +253,32 @@ def waste_result():
         {"id": rid("rg-shared-network", "Microsoft.Network/natGateways", "nat-unused"),
          "type": "microsoft.network/natgateways", "sku": {"name": "Standard"},
          "properties": {}},
+        {"id": rid("rg-data-prod", "Microsoft.Storage/storageAccounts", "stcontosologs"),
+         "type": "microsoft.storage/storageaccounts", "kind": "StorageV2",
+         "sku": {"name": "Standard_LRS"}, "properties": {"accessTier": "Hot"}},
+        {"id": rid("rg-dev", "Microsoft.Storage/storageAccounts", "stcontosodev"),
+         "type": "microsoft.storage/storageaccounts", "kind": "StorageV2",
+         "sku": {"name": "Standard_RAGRS"}, "properties": {"accessTier": "Hot"},
+         "tags": {"environment": "dev"}},
     ]
     costs = {
         rows[0]["id"]: 3.65, rows[1]["id"]: 3.65, rows[2]["id"]: 25.60, rows[3]["id"]: 18.25,
         rows[4]["id"]: 32.85,
     }
+    gib = 1024 ** 3
+    storage_metrics = {
+        rows[5]["id"]: {"blobCapacityByTierBytes": {"Hot": 4200 * gib}, "egressBytes": 120 * gib,
+                        "windowDays": 30, "managementPolicy": None,
+                        "lastAccessTimeTracking": False},
+        rows[6]["id"]: {"blobCapacityByTierBytes": {"Hot": 60 * gib}, "egressBytes": 30 * gib,
+                        "windowDays": 30},
+    }
+    storage_prices = {"capacityPerGBMonth": {"Hot": 0.0184, "Cool": 0.01, "Cold": 0.0036,
+                                             "Archive": 0.00099},
+                      "readPerGB": {"Cool": 0.01, "Cold": 0.03, "Archive": 0.022}}
     return waste.find_waste(rows, costs=costs, managed_scopes=[SUB], currency="USD",
-                            as_of=AS_OF)
+                            as_of=AS_OF, storage_metrics=storage_metrics,
+                            storage_prices=storage_prices)
 
 
 def waste_report():
@@ -296,10 +331,23 @@ def commitments_result():
         {"id": VM_JUMP, "properties": {"storageProfile": {"osDisk": {"osType": "Windows"}}}},
         {"id": VM_REPORT, "properties": {"storageProfile": {"osDisk": {"osType": "Windows"}}}},
     ]
+    account = "/providers/Microsoft.Billing/billingAccounts/0000:0000"
+    lot_id = f"{account}/providers/Microsoft.Consumption/lots/macc-fy26"
+    macc_lots = [{"id": lot_id, "name": "macc-fy26", "properties": {
+        "source": "ConsumptionCommitment", "status": "Active",
+        "startDate": "2025-07-01T00:00:00Z", "expirationDate": "2027-06-30T00:00:00Z",
+        "purchasedDate": "2025-06-20T00:00:00Z",
+        "originalAmount": {"currency": "USD", "value": 1200000.0},
+        "closedBalance": {"currency": "USD", "value": 640000.0}}}]
+    macc_events = [{"properties": {
+        "lotId": lot_id, "lotSource": "ConsumptionCommitment", "eventType": "SettledCharges",
+        "transactionDate": f"2026-{m:02d}-05T00:00:00Z",
+        "charges": {"currency": "USD", "value": -38500.0}}} for m in range(5, 11)]
     return commit.analyze_commitments(
         reservations=reservations, reservation_recommendations=reservation_recs,
         benefit_recommendations=benefit_recs, usage_rows=usage_rows, vms=vms, costs=COSTS,
-        managed_scopes=[SUB], currency="USD", as_of=AS_OF)
+        managed_scopes=[SUB], currency="USD", as_of=AS_OF, macc_lots=macc_lots,
+        macc_events=macc_events)
 
 
 def commitments():
@@ -330,9 +378,23 @@ def anomalies_result():
     daily = {}
     for item in items:
         daily[item["date"]] = daily.get(item["date"], 0.0) + item["cost"]
+    analyzed = AS_OF - timedelta(days=1)
+    detections = detect.detect_anomalies(items)
+    prior = lifecycle.track_lifecycle(
+        [{"dimension": "resourceId", "value": SQL, "date": (analyzed - timedelta(days=9)).isoformat(),
+          "kind": "spike", "direction": "up", "current_usd": 640.0, "impact_usd": 400.0,
+          "sustained": False}],
+        [], scope=SUB, today=analyzed - timedelta(days=9),
+        now=f"{(analyzed - timedelta(days=8)).isoformat()}T06:00:00Z")["records"]
+    prior[0]["acknowledged_at"] = f"{(analyzed - timedelta(days=8)).isoformat()}T10:00:00Z"
+    prior[0]["root_cause"] = "Index rebuild job left running after release 26.10"
+    prior[0]["incident_id"] = "INC-2187"
+    tracked = lifecycle.track_lifecycle(detections, prior, scope=SUB, today=analyzed,
+                                        now=f"{AS_OF.isoformat()}T06:00:00Z")
     return {
-        "date": (AS_OF - timedelta(days=1)).isoformat(),
-        "anomalies": detect.detect_anomalies(items),
+        "date": analyzed.isoformat(),
+        "anomalies": tracked["anomalies"],
+        "lifecycle": tracked,
         "credits": detect.summarize_credits(items),
         "daily": [{"date": d, "cost_usd": round(v, 2)} for d, v in sorted(daily.items())],
     }
@@ -613,6 +675,92 @@ def monthly():
     return models.build_monthly_review_model(review, **context(TOTAL))
 
 
+def executive_value():
+    ledger_prev = [
+        {"key": f"{VM_BATCH.casefold()}|rightsizing", "resourceId": VM_BATCH, "source": "rightsizing",
+         "status": "identified", "est_monthly_usd": 2190.0, "baseline_usd": 4380.0,
+         "first_identified": "2026-07-06", "closed": None, "realized_monthly_usd": None},
+        {"key": f"{DEV_VM.casefold()}|waste", "resourceId": DEV_VM, "source": "waste",
+         "status": "identified", "est_monthly_usd": 655.2, "baseline_usd": 655.2,
+         "first_identified": "2026-07-06", "closed": None, "realized_monthly_usd": None},
+        {"key": f"{VM_JUMP.casefold()}|rightsizing", "resourceId": VM_JUMP, "source": "rightsizing",
+         "status": "actioned", "est_monthly_usd": 310.0, "baseline_usd": 620.0,
+         "first_identified": "2026-07-13", "closed": "2026-08-03", "realized_monthly_usd": 40.0},
+    ]
+    findings = [{"resourceId": VM_WEB2, "source": "rightsizing", "estMonthlySavingsUsd": 1095.0}]
+    ledger = savings.savings_ledger(
+        ledger_prev, findings, as_of="2026-10-05",
+        resource_costs={VM_BATCH: 2240.0, VM_JUMP: 600.0, VM_WEB2: 2190.0},
+    )
+    usage = []
+    for month, scale in (("2026-07-15", 1.0), ("2026-08-15", 1.02), ("2026-09-15", 1.04)):
+        usage += [
+            {"date": month, "costInUSD": 9800 * scale, "paygCostInUSD": 14000 * scale,
+             "pricingModel": "Reservation", "chargeType": "Usage"},
+            {"date": month, "costInUSD": 6100 * scale, "paygCostInUSD": 8200 * scale,
+             "pricingModel": "SavingsPlan", "chargeType": "Usage"},
+            {"date": month, "costInUSD": 38500 * scale, "paygCostInUSD": 39900 * scale,
+             "pricingModel": "OnDemand", "chargeType": "Usage"},
+            {"date": month, "costInUSD": 1200.0, "chargeType": "UnusedReservation"},
+        ]
+    esr = savings.effective_savings_rate(usage)
+    kpis = [
+        ("commitment_utilization_pct", "Average commitment utilization (30d)", "Rate optimization",
+         61.5, "%", 95, True, "fail"),
+        ("effective_savings_rate_pct", "Effective Savings Rate (vs on-demand equivalent)",
+         "Rate optimization", esr["esr_pct"], "%", 20, True, "warn"),
+        ("savings_realization_pct", "Closed recommendations' savings realized in cost",
+         "Workload optimization (realized savings)", ledger["summary"]["realization_rate_pct"], "%",
+         80, True, "warn"),
+        ("budget_coverage_pct", "Managed scopes with a budget", "Budgeting (governance)", 80.0,
+         "%", 100, True, "warn"),
+        ("allocated_pct", "Spend allocated", "Allocation", 87.6, "%", 90, True, "warn"),
+        ("waste_pct", "Waste as share of spend", "Workload optimization", 0.6, "%", 5, False, "pass"),
+    ]
+    value = {
+        "quarter": "2026-Q3",
+        "scorecard": {
+            "score_pct": 58.3, "maturity": "walk",
+            "kpis": [{"id": k, "name": n, "capability": c, "value": v, "unit": u, "target": t,
+                      "higher_is_better": h, "status": s} for k, n, c, v, u, t, h, s in kpis],
+            "next_iteration_focus": ["Rate optimization", "Workload optimization", "Budgeting"],
+        },
+        "spend": {
+            "actual_usd": 170540.0, "budget_usd": 180000.0, "forecast_usd": 172000.0,
+            "previous_usd": 161200.0,
+            "by_month": [
+                {"month": "2026-07", "actual_usd": 55310.0, "budget_usd": 60000.0, "forecast_usd": 56000.0},
+                {"month": "2026-08", "actual_usd": 56450.0, "budget_usd": 60000.0, "forecast_usd": 57000.0},
+                {"month": "2026-09", "actual_usd": 58780.0, "budget_usd": 60000.0, "forecast_usd": 59000.0},
+            ],
+        },
+        "unit_economics": {"unit": "order", "per": 1000, "cost_per_unit": 41.20,
+                           "previous_cost_per_unit": 44.10, "change_pct": -6.6,
+                           "trend": "improving",
+                           "interpretation": "Orders grew faster than cost: healthy growth.",
+                           "warnings": []},
+        "unit_cost_trend": [
+            {"period": p, "unit": "1000 orders", "cost_per_unit": v}
+            for p, v in (("2025-Q4", 47.9), ("2026-Q1", 46.3), ("2026-Q2", 44.1), ("2026-Q3", 41.2))
+        ],
+        "effective_savings": esr,
+        "savings_ledger": ledger,
+        "ledger_records": savings.ledger_records(ledger),
+        "decisions": [
+            {"decision": "Buy a 3-year Compute savings plan for the stable storefront baseline",
+             "owner": "storefront", "impact_usd": 2400.0, "due": "2026-11-15", "status": "needed",
+             "tradeoff": "Higher ESR vs 3-year lock-in; size to the post-rightsizing baseline."},
+            {"decision": "Fund the AI assistants expansion (Azure OpenAI PTU vs pay-as-you-go)",
+             "owner": "ai-assistants", "impact_usd": 1800.0, "due": "2026-12-01", "status": "needed",
+             "tradeoff": "Predictable latency and unit cost vs committed spend before demand is proven."},
+            {"decision": "Keep geo-redundant storage for the data lake",
+             "owner": "data-platform", "impact_usd": 420.0, "due": "2026-10-31", "status": "decided",
+             "tradeoff": "Reliability (RPO) over a 40% storage saving; reviewed with SRE."},
+        ],
+    }
+    return models.build_executive_value_model(value, **context(170540.0))
+
+
 REPORTS = {
     "cost-overview": overview,
     "cost-anomalies": anomalies,
@@ -626,6 +774,7 @@ REPORTS = {
     "sre-agent-spend": sre_agent,
     "cost-vs-reliability": reliability,
     "monthly-review": monthly,
+    "executive-value": executive_value,
 }
 
 

@@ -33,10 +33,12 @@ spec:
 
     Correlate each anomaly only within its effective scope to deployments and Activity Log writes; when `__GITHUB_REPO__` is configured, also correlate commits and merged PRs from that repository.
 
+    Then run SKILL.md Step 4b (`lifecycle.py`): load prior records from agent memory (`[]` if none), call `track_lifecycle` once per effective scope, and save the returned `records` back to memory even when nothing is anomalous. Never invent acknowledgement, root-cause, or resolution timestamps. Use the returned `anomalies` wherever the steps below say `detect_anomalies` output.
+
     Then always author and SAVE the static snapshot Live Report `FinOps: Cost Anomalies`, even when nothing is anomalous, reusing the same data pull:
 
     1. Call ListReports; call GetReport and reuse the exact-name report's `reportId`, or create it if absent.
     2. Load `finops-report-renderer`, its SKILL.md, exact `models.py`, and exact `render.py`. With `datetime.now(timezone.utc)`, call `build_cost_anomaly_model({"date": <analyzed date>, "anomalies": <detect_anomalies output with each anomaly's `cause` or `candidate_causes`>, "credits": <summarize_credits output>, "daily": <[{"date", "cost_usd"}] daily usage totals>}, ...)`; do not generically construct a model or write/edit HTML. Run `write_report(model, "finops-cost-anomalies.html")`.
     3. SaveReport the generated static file with `allowedTools: []`, name `FinOps: Cost Anomalies`, and the reused `reportId` when present. Make no view-time calls. A report failure must not suppress the anomaly result below.
 
-    If no anomalies are found, return exactly `No cost anomalies detected for <date>.` and do not email. Otherwise return the skill's dollar-ranked anomaly table with candidate-cause evidence, then if `__ALERT_EMAIL__` is configured, email it with subject `Cost anomaly detected — <date>` and High importance; otherwise return it only in the scheduled-task result.
+    If no anomalies are found, return exactly `No cost anomalies detected for <date>.` and do not email. Otherwise return the skill's dollar-ranked anomaly table with candidate-cause evidence, each row's `anomaly_id` and lifecycle status, and a lifecycle line from `summary` (unresolved count and cost, MTTR, % root-caused, escalations), then if `__ALERT_EMAIL__` is configured, email it with subject `Cost anomaly detected — <date>` and High importance; otherwise return it only in the scheduled-task result.

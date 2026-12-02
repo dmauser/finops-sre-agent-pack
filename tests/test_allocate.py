@@ -388,3 +388,130 @@ def test_month_over_month_uses_resource_group_inheritance_like_allocation():
     own = allocate.month_over_month(cur, prev, dimension="owner", inherited_tags=inherited,
                                     dimension_tags={_rid("app", "disk1"): {"owner": "dave"}})
     assert "dave" in {o["owner"] for o in own["by_owner"]}
+
+
+# --- FOCUS rows + Licensing & SaaS (Marketplace) view -------------------------------------------
+
+SAAS = "/subscriptions/s/resourceGroups/rg/providers/Microsoft.SaaS/resources/dd"
+
+
+def _ud(rid, usd, publisher_type="Azure", publisher="Microsoft", **extra):
+    row = {"resourceId": rid, "cost": usd, "publisherType": publisher_type,
+           "publisherName": publisher, "chargeType": "Usage"}
+    row.update(extra)
+    return row
+
+
+def test_costs_from_rows_accepts_focus_and_excludes_credits():
+    rows = [
+        {"ResourceId": A, "x_EffectiveCostInUsd": 100.0, "EffectiveCost": 90.0,
+         "ChargeCategory": "Usage", "ChargeClass": None, "ServiceProviderName": "Microsoft"},
+        {"ResourceId": A, "x_EffectiveCostInUsd": -10.0, "ChargeCategory": "Purchase",
+         "ChargeClass": "Correction"},
+        {"ResourceId": A, "x_EffectiveCostInUsd": -50.0, "ChargeCategory": "Credit"},
+        {"ResourceId": None, "x_EffectiveCostInUsd": 5.0, "ChargeCategory": "Usage"},
+        {"properties": {"resourceId": B, "costInUSD": 7.0, "chargeType": "Tax"}},
+    ]
+    out = allocate.costs_from_rows(rows)
+    assert out["costs"] == {A: 90.0}
+    assert out["excluded_usd"] == {"Credit": -50.0, "Tax": 7.0}
+    assert out["corrections_usd"] == -10.0
+    assert out["unattributed_usd"] == 5.0
+    assert out["cost_fields"] == ["x_EffectiveCostInUsd", "costInUSD"]
+
+
+def test_charge_category_maps_cost_management_charge_types():
+    cc = allocate.charge_category
+    assert cc({"chargeType": "UnusedSavingsPlan"}) == ("Usage", False)
+    assert cc({"ChargeType": "Refund"}) == ("Purchase", True)
+    assert cc({"chargeType": "RoundingAdjustment"}) == ("Adjustment", False)
+    assert cc({"ChargeCategory": "usage", "ChargeClass": "Correction"}) == ("Usage", True)
+
+
+def test_is_marketplace_across_schemas():
+    im = allocate.is_marketplace
+    assert im({"publisherType": "Marketplace", "publisherName": "Microsoft"})
+    assert im({"x_PublisherCategory": "Vendor"})
+    # EA documents PublisherType "Azure" for every row, so a third-party publisher name decides.
+    assert im({"PublisherType": "Azure", "PublisherName": "Datadog"})
+    # FOCUS 1.3+: ServiceProviderName is the seller; ProviderName / InvoiceIssuerName are not.
+    assert im({"ServiceProviderName": "Elastic", "ProviderName": "Microsoft",
+               "InvoiceIssuerName": "Microsoft"})
+    assert not im({"ServiceProviderName": "Microsoft", "HostProviderName": "Microsoft"})
+    assert not im({"publisherType": "Azure", "publisherName": "Microsoft Corporation"})
+    assert not im({"ProviderName": "Contoso", "InvoiceIssuerName": "Contoso"})
+
+
+def test_marketplace_spend_groups_owners_and_flags_unowned():
+    rows = [
+        _ud(A, 900.0),
+        _ud(SAAS, 60.0, "Marketplace", "Datadog", planName="pro", productOrderName="Datadog Pro"),
+        _ud(SAAS, 40.0, "Marketplace", "Datadog", planName="pro", productOrderName="Datadog Pro"),
+        _ud(C, 30.0, "Marketplace", "Redis Labs", planName="ent", productOrderName="Redis Ent"),
+        _ud(C, 5.0, "Marketplace", "Redis Labs", chargeType="Tax", productOrderName="Redis Ent"),
+    ]
+    tags = {SAAS: {"Team": "Observability"}}
+    out = allocate.marketplace_spend(rows, tags=tags, dimension="team")
+    assert out["total_usd"] == 1030.0
+    assert out["marketplace_usd"] == 130.0
+    assert out["marketplace_pct"] == 12.6
+    assert out["unowned_usd"] == 30.0
+    assert out["excluded_usd"] == {"Tax": 5.0}
+    assert [p["publisher"] for p in out["publishers"]] == ["Datadog", "Redis Labs"]
+    dd = out["offers"][0]
+    assert (dd["publisher"], dd["offer"], dd["plan"]) == ("Datadog", "Datadog Pro", "pro")
+    assert dd["current_usd"] == 100.0 and dd["owner"] == "Observability"
+    assert dd["unowned_usd"] == 0.0 and dd["previous_usd"] is None and dd["change"] is None
+    assert out["unowned"] == [{"publisher": "Redis Labs", "offer": "Redis Ent", "plan": "ent",
+                               "usd": 30.0, "resourceIds": [C]}]
+    assert [f["type"] for f in out["flags"]] == ["unowned"]
+
+
+def test_marketplace_spend_owner_from_row_tags_and_inheritance():
+    rows = [
+        {"ResourceId": SAAS, "x_EffectiveCostInUsd": 20.0, "ChargeCategory": "Usage",
+         "x_PublisherCategory": "Vendor", "PublisherName": "Elastic",
+         "x_SkuPlanName": "std", "x_SkuOrderName": "Elastic Cloud",
+         "Tags": '"team": "search"'},
+        {"ResourceId": C, "x_EffectiveCostInUsd": 10.0, "ChargeCategory": "Usage",
+         "ServiceProviderName": "Snowflake", "HostProviderName": "Microsoft",
+         "ChargeDescription": "Snowflake credits"},
+    ]
+    out = allocate.marketplace_spend(
+        rows, inherited_tags={"/subscriptions/s/resourceGroups/rg": {"team": "data"}})
+    by = {o["publisher"]: o for o in out["offers"]}
+    assert by["Elastic"]["owner"] == "search" and by["Elastic"]["offer"] == "Elastic Cloud"
+    assert by["Snowflake"]["owner"] == "data"
+    assert by["Snowflake"]["host_provider"] == "Microsoft"
+    assert out["unowned_usd"] == 0.0 and out["flags"] == []
+
+
+def test_marketplace_spend_month_over_month():
+    cur = [
+        _ud(SAAS, 150.0, "Marketplace", "Datadog", productOrderName="Datadog Pro"),
+        _ud(C, 40.0, "Marketplace", "Redis Labs", productOrderName="Redis Ent"),
+        _ud(B, 3.0, "Marketplace", "Tiny", productOrderName="Tiny"),
+    ]
+    prev = [
+        _ud(SAAS, 100.0, "Marketplace", "Datadog", productOrderName="Datadog Pro"),
+        _ud(D, 25.0, "Marketplace", "Old Vendor", productOrderName="Old"),
+    ]
+    tags = {SAAS: {"team": "obs"}, C: {"team": "cache"}, D: {"team": "legacy"}, B: {"team": "x"}}
+    out = allocate.marketplace_spend(cur, previous_rows=prev, tags=tags)
+    assert out["previous_marketplace_usd"] == 125.0
+    assert out["delta_usd"] == 68.0 and out["delta_pct"] == 54.4
+    change = {o["publisher"]: o["change"] for o in out["offers"]}
+    assert change == {"Datadog": "increased", "Redis Labs": "new", "Old Vendor": "removed",
+                      "Tiny": "new"}
+    dd = next(o for o in out["offers"] if o["publisher"] == "Datadog")
+    assert (dd["previous_usd"], dd["delta_usd"], dd["delta_pct"]) == (100.0, 50.0, 50.0)
+    assert [(f["type"], f["publisher"]) for f in out["flags"]] == [
+        ("new_offer", "Redis Labs"), ("increase", "Datadog")]
+    owners = {o["owner"]: o for o in out["by_owner"]}
+    assert owners["legacy"]["current_usd"] == 0.0 and owners["legacy"]["delta_usd"] == -25.0
+
+
+def test_marketplace_spend_ignores_rows_without_cost_and_warns_when_none():
+    out = allocate.marketplace_spend([_ud(A, 10.0), {"resourceId": B}])
+    assert out["rows"] == 1 and out["marketplace_usd"] == 0.0
+    assert out["offers"] == [] and out["warnings"]

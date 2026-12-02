@@ -1618,3 +1618,135 @@ def test_allocation_and_commitment_models_add_dashboard_visuals():
     assert coverage["series"][1]["values"] == [50.0, 30.0]
     assert coverage["stacked"] is True
     assert [s["label"] for s in coverage["series"]] == ["Covered", "On-demand"]
+
+
+def test_executive_value_adapter_flags_missing_inputs_and_escapes_decisions():
+    empty = models.build_executive_value_model({"quarter": "2026-Q3"}, refreshed_at=REFRESHED_AT)
+    output = renderer.render_report(empty)
+    assert empty["title"] == "FinOps: Executive Value"
+    assert any("Realized-savings ledger was not supplied" in w for w in empty["warnings"])
+    assert "class=\"empty\"" in output
+
+    model = models.build_executive_value_model(
+        {"quarter": "2026-Q3", "decisions": [{"title": EVIL, "impact_usd": 1000}]},
+        **_context(),
+    )
+    output = renderer.render_report(model)
+    assert _contains_exact(model, EVIL)
+    assert EVIL not in output
+    with pytest.raises(ValueError):
+        models.build_executive_value_model(
+            {"quarter": "2026-Q3", "ledger_records": ["not-a-ledger-line"]},
+            refreshed_at=REFRESHED_AT,
+        )
+
+# --- Optional sections fed by real skill output -----------------------------------------------
+
+SKILLS_DIR = PATH.parents[1]
+
+
+def _load_skill(folder, module):
+    path = SKILLS_DIR / folder / f"{module}.py"
+    spec = importlib.util.spec_from_file_location(f"finops_{module}_for_renderer", path)
+    loaded = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(loaded)
+    return loaded
+
+
+def _section(model, title):
+    return next((s for s in model["sections"] if s["title"] == title), None)
+
+
+def test_new_sections_are_absent_without_new_data_and_precede_coverage():
+    plain = models.build_commitment_model({}, refreshed_at=REFRESHED_AT)
+    assert _section(plain, "MACC burn-down") is None
+    with_macc = models.build_commitment_model(
+        {"macc": {"available": False, "unavailable_reason": "403 Forbidden"}},
+        refreshed_at=REFRESHED_AT,
+        scope_coverage=[{"scope": SCOPE, "status": "included"}],
+    )
+    card = next(m for m in with_macc["metrics"] if m["label"] == "MACC burn-down")
+    assert (card["value"], card["detail"]) == ("Not available", "403 Forbidden")
+    assert with_macc["sections"][-1]["title"] == "Scope coverage"
+    assert not any(m["label"].startswith("MACC") for m in plain["metrics"])
+
+
+def test_macc_section_renders_real_analyze_macc_output():
+    commit = _load_skill("finops-commitment-advisor", "commit")
+    from datetime import date
+
+    lot = {
+        "id": "/providers/Microsoft.Billing/billingAccounts/1/providers/Microsoft.Consumption/lots/G1",
+        "name": "G1",
+        "properties": {
+            "source": "ConsumptionCommitment", "status": "Active",
+            "startDate": "2025-01-01T00:00:00Z", "expirationDate": "2025-12-31T00:00:00Z",
+            "purchasedDate": "2024-12-15T00:00:00Z",
+            "originalAmount": {"currency": "USD", "value": 120000.0},
+            "closedBalance": {"currency": "USD", "value": 60000.0},
+        },
+    }
+    macc = commit.analyze_macc([lot], [], as_of=date(2025, 6, 15))
+    model = models.build_commitment_model(
+        {"macc": macc}, refreshed_at=REFRESHED_AT,
+        scope_coverage=[{"scope": SCOPE, "status": "included"}])
+    card = next(m for m in model["metrics"] if m["label"] == "MACC remaining")
+    assert card["value"] == "$60,000.00" and card["tone"] == "good"
+    assert [c["title"] for c in model["charts"]][-2:] == ["MACC consumed vs remaining", "MACC burn pace"]
+    lots = _section(model, "MACC burn-down")
+    assert lots["rows"][0][:4] == ["G1", "2025-12-31", "$120,000.00", "$60,000.00"]
+    assert model["sections"][-1]["title"] == "Scope coverage"
+    renderer.render_report(model)
+
+
+def test_anomaly_lifecycle_sections_render_real_track_lifecycle_output():
+    lifecycle = _load_skill("finops-cost-anomaly-detection", "lifecycle")
+    from datetime import date
+
+    detection = {"dimension": "resourceId", "value": "/r/vm1", "date": "2026-08-06", "kind": "spike",
+                 "direction": "up", "current_usd": 100.0, "impact_usd": 90.0, "sustained": False}
+    out = lifecycle.track_lifecycle([detection], [], scope=SCOPE, today=date(2026, 8, 6),
+                                    now="2026-08-07T06:00:00Z")
+    model = models.build_cost_anomaly_model(
+        {"date": "2026-08-06", "anomalies": out["anomalies"], "lifecycle": out},
+        refreshed_at=REFRESHED_AT,
+    )
+    card = next(m for m in model["metrics"] if m["label"] == "Unresolved anomalies")
+    assert card["value"] == "1" and card["tone"] == "critical"
+    assert "1 new" in card["detail"]
+    renderer.render_report(model)
+    open_rows = _section(model, "Open and recently resolved anomalies")["rows"]
+    assert open_rows[0][0] == out["records"][0]["id"] and open_rows[0][1] == "new"
+
+
+def test_marketplace_section_renders_real_marketplace_spend_output():
+    allocate = _load_skill("finops-cost-allocation", "allocate")
+    rows = [
+        {"resourceId": "/subscriptions/s/resourceGroups/rg/providers/x/y/saas1", "costInUSD": 40.0,
+         "publisherType": "Marketplace", "publisherName": "Contoso", "planName": "pro",
+         "productOrderName": "Contoso SaaS", "chargeType": "Usage"},
+        {"resourceId": "/subscriptions/s/resourceGroups/rg/providers/x/y/vm1", "costInUSD": 60.0,
+         "publisherType": "Azure", "publisherName": "Microsoft", "chargeType": "Usage"},
+    ]
+    market = allocate.marketplace_spend(rows)
+    result = allocate.allocate_costs({r["resourceId"]: r["costInUSD"] for r in rows}, {})
+    result["marketplace"] = market
+    model = models.build_cost_allocation_model(result, refreshed_at=REFRESHED_AT)
+    section = _section(model, "Licensing & SaaS (Marketplace) spend")
+    assert [row[0] for row in section["rows"]] == ["Contoso"]
+    assert "$40.00" in section["description"]
+
+
+def test_storage_review_section_lists_only_storage_findings():
+    finding = {
+        "resourceId": "/subscriptions/s/resourceGroups/rg/providers/Microsoft.Storage/storageAccounts/logs",
+        "resourceType": "microsoft.storage/storageaccounts", "kind": "review",
+        "reason": "Hot data rarely read", "recommendedAction": "Move to Cool",
+        "storage": {"category": "storage-tiering", "currentTier": "Hot", "recommendedTier": "Cool",
+                    "hotCapacityGB": 1000, "netMonthlySavings": 8.5},
+    }
+    model = models.build_waste_model({"findings": [finding]}, refreshed_at=REFRESHED_AT)
+    rows = _section(model, "Storage tier and lifecycle review")["rows"]
+    assert rows == [["logs", "tiering", "Hot → Cool, 1000 GB hot", "$8.50", "Move to Cool"]]
+    assert _section(models.build_waste_model({"findings": []}, refreshed_at=REFRESHED_AT),
+                    "Storage tier and lifecycle review") is None

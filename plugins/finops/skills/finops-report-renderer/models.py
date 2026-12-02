@@ -390,6 +390,365 @@ def _charts(*charts):
     return [chart for chart in charts if chart]
 
 
+def _add_sections(model, context, extra):
+    """Merge optional dashboard extras: KPI cards, charts, and sections ahead of scope coverage."""
+    if not extra:
+        return model
+    if extra.get("metrics"):
+        model["metrics"] = list(model["metrics"]) + extra["metrics"]
+    charts = _charts(*extra.get("charts", []))
+    if charts:
+        model["charts"] = list(model.get("charts") or []) + charts
+    if extra.get("sections"):
+        sections = list(model["sections"])
+        at = len(sections) - (1 if context["coverageSection"] else 0)
+        model["sections"] = sections[:at] + list(extra["sections"]) + sections[at:]
+    return model
+
+
+def _opt_money(value, field, currency="USD"):
+    return _money(_decimal(value, field, optional=True), currency)
+
+
+def _opt_pct(value, field):
+    number = _decimal(value, field, optional=True)
+    return "—" if number is None else _percent(number)
+
+
+def _opt_hours(value, field):
+    number = _decimal(value, field, optional=True)
+    return "—" if number is None else f"{_number(number)} h"
+
+
+def _storage_review_sections(findings, currency):
+    rows = []
+    total = Decimal(0)
+    priced = 0
+    for index, row in enumerate(findings):
+        storage = row.get("storage")
+        if not isinstance(storage, dict):
+            continue
+        prefix = f"result.findings[{index}].storage"
+        category = _text(storage.get("category"), f"{prefix}.category")
+        saving = "—"
+        if category == "storage-tiering":
+            gb = _decimal(storage.get("hotCapacityGB"), f"{prefix}.hotCapacityGB", optional=True)
+            detail = (
+                f"{_text(storage.get('currentTier'), f'{prefix}.currentTier')} → "
+                f"{_text(storage.get('recommendedTier'), f'{prefix}.recommendedTier')}"
+                + (f", {_number(gb)} GB hot" if gb is not None else "")
+            )
+            net = _decimal(storage.get("netMonthlySavings"), f"{prefix}.netMonthlySavings", optional=True)
+            if net is not None:
+                total += net
+                priced += 1
+            saving = _money(net, currency)
+        elif category == "storage-lifecycle":
+            rules = _integer(storage.get("lifecyclePolicyRules"), f"{prefix}.lifecyclePolicyRules")
+            detail = f"{rules} lifecycle rule(s)"
+        elif category == "storage-redundancy":
+            detail = (
+                f"{_text(storage.get('currentRedundancy'), f'{prefix}.currentRedundancy')} on "
+                f"{_text(storage.get('environment'), f'{prefix}.environment') or 'non-production'}"
+            )
+        else:
+            gb = _decimal(storage.get("noncurrentGB"), f"{prefix}.noncurrentGB", optional=True)
+            detail = f"{_number(gb)} GB noncurrent versions" if gb is not None else "Noncurrent versions"
+        rows.append(
+            [
+                _short_resource(_text(row.get("resourceId"), f"result.findings[{index}].resourceId")),
+                category.replace("storage-", ""),
+                detail,
+                saving,
+                _text(row.get("recommendedAction"), f"result.findings[{index}].recommendedAction"),
+            ]
+        )
+    if not rows:
+        return {}
+    section = {
+        "title": "Storage tier and lifecycle review",
+        "description": (
+            "Usage optimization review items. Tiering savings use supplied prices only and are not "
+            "counted in potential savings; mind early-deletion minimums (Cool 30d, Cold 90d, Archive 180d)."
+        ),
+        "columns": ["Storage account", "Check", "Detail", "Net monthly savings", "Action"],
+        "rows": rows,
+    }
+    if priced:
+        section["barColumn"] = "Net monthly savings"
+    return {
+        "metrics": [
+            {
+                "label": "Storage review",
+                "value": _money(total, currency) + "/mo" if priced else f"{len(rows)} items",
+                "detail": f"{len(rows)} storage item(s) to review; tiering savings not in the total",
+                "tone": "warning",
+            }
+        ],
+        "sections": [section],
+    }
+
+
+_LIFECYCLE_STATUSES = ("new", "open", "recurring", "acknowledged", "root_caused", "resolved")
+
+
+def _anomaly_lifecycle_sections(lifecycle):
+    if not isinstance(lifecycle, dict):
+        return {}
+    summary = _object(lifecycle.get("summary") or {}, "lifecycle.summary")
+    records = _objects(lifecycle.get("records") or [], "lifecycle.records")
+    s = "lifecycle.summary"
+    unresolved = _integer(summary.get("unresolved_count"), f"{s}.unresolved_count")
+    root_pct = _decimal(summary.get("pct_with_root_cause"), f"{s}.pct_with_root_cause", optional=True)
+    metrics = [
+        {
+            "label": "Unresolved anomalies",
+            "value": str(unresolved),
+            "detail": (
+                f"{_opt_money(summary.get('unresolved_impact_usd'), f'{s}.unresolved_impact_usd')} cumulative "
+                f"impact; {_integer(summary.get('new_this_run'), f'{s}.new_this_run')} new, "
+                f"{_integer(summary.get('resolved_this_run'), f'{s}.resolved_this_run')} resolved this run"
+            ),
+            "tone": "critical" if unresolved else "good",
+        },
+        {
+            "label": "Mean time to resolve",
+            "value": _opt_hours(summary.get("mean_time_to_resolve_hours"), f"{s}.mttr"),
+            "detail": "Acknowledge: "
+            + _opt_hours(summary.get("mean_time_to_acknowledge_hours"), f"{s}.mtta"),
+        },
+        {
+            "label": "Root cause found",
+            "value": _percent(root_pct) if root_pct is not None else "—",
+            "detail": "Share of tracked anomalies with a recorded root cause",
+            "tone": "neutral" if root_pct is None else "good" if root_pct >= 80 else "warning",
+        },
+    ]
+    counts = {}
+    rows = []
+    for index, row in enumerate(records):
+        prefix = f"lifecycle.records[{index}]"
+        status = _text(row.get("status"), f"{prefix}.status")
+        counts[status] = counts.get(status, 0) + 1
+        if status == "resolved" and not row.get("resolved_this_run"):
+            continue
+        rows.append(
+            [
+                _text(row.get("id"), f"{prefix}.id"),
+                status,
+                f"{_text(row.get('dimension'), f'{prefix}.dimension')}: {_text(row.get('value'), f'{prefix}.value')}",
+                str(_integer(row.get("age_days"), f"{prefix}.age_days")),
+                _opt_money(row.get("cumulative_impact_usd"), f"{prefix}.cumulative_impact_usd"),
+                _text(row.get("next_action"), f"{prefix}.next_action") or "—",
+                _text(row.get("incident_id"), f"{prefix}.incident_id") or "—",
+            ]
+        )
+    order = [k for k in _LIFECYCLE_STATUSES if k in counts] + sorted(set(counts) - set(_LIFECYCLE_STATUSES))
+    chart = _share_chart(
+        "Anomalies",
+        [(k.replace("_", " ").capitalize(), Decimal(counts[k])) for k in order],
+        title="Anomalies by lifecycle status",
+        center_label="Tracked",
+        center_value=str(sum(counts.values())),
+    )
+    if chart:
+        chart["layout"] = "half"
+        chart["valueFormat"] = "number"
+    section = {
+        "title": "Open and recently resolved anomalies",
+        "description": "Detection, acknowledgement, root cause, resolution; link each to an SRE Agent incident.",
+        "columns": ["Anomaly", "Status", "Where", "Age (days)", "Cumulative impact", "Next action", "Incident"],
+        "rows": rows,
+        "emptyMessage": "No open anomalies.",
+    }
+    if rows:
+        section["barColumn"] = "Cumulative impact"
+    return {"metrics": metrics, "charts": [chart], "sections": [section]}
+
+
+def _marketplace_sections(market, currency="USD"):
+    if not isinstance(market, dict):
+        return {}
+    m = "result.marketplace"
+    rows = []
+    for index, row in enumerate(_objects(market.get("offers") or [], f"{m}.offers")):
+        prefix = f"{m}.offers[{index}]"
+        rows.append(
+            [
+                _text(row.get("publisher"), f"{prefix}.publisher"),
+                _text(row.get("offer"), f"{prefix}.offer"),
+                _text(row.get("plan"), f"{prefix}.plan") or "—",
+                _opt_money(row.get("current_usd"), f"{prefix}.current_usd", currency),
+                _signed_money(_decimal(row.get("delta_usd"), f"{prefix}.delta_usd", optional=True), currency),
+                _text(row.get("change"), f"{prefix}.change") or "—",
+                _text(row.get("owner"), f"{prefix}.owner"),
+                _opt_money(row.get("unowned_usd"), f"{prefix}.unowned_usd", currency),
+            ]
+        )
+    flags = [
+        [_text(row.get("type"), f"{m}.flags.type"), _text(row.get("message"), f"{m}.flags.message")]
+        for row in _objects(market.get("flags") or [], f"{m}.flags")
+    ]
+    total = _opt_money(market.get("marketplace_usd"), f"{m}.marketplace_usd", currency)
+    share = _opt_pct(market.get("marketplace_pct"), f"{m}.marketplace_pct")
+    unowned_value = _decimal(market.get("unowned_usd"), f"{m}.unowned_usd", optional=True)
+    unowned = _money(unowned_value, currency)
+    delta_pct = _decimal(market.get("delta_pct"), f"{m}.delta_pct", optional=True)
+    metric = _with(
+        {
+            "label": "Marketplace & SaaS",
+            "value": total,
+            "detail": f"{share} of spend; {unowned} unowned",
+            "tone": "warning" if unowned_value else "good",
+        },
+        delta=None if delta_pct is None else f"{'+' if delta_pct > 0 else ''}{_percent(delta_pct)} vs prior month",
+        deltaTone=None if delta_pct is None else "warning" if delta_pct > 0 else "good",
+    )
+    publishers = [
+        (
+            _text(row.get("publisher"), f"{m}.publishers.publisher"),
+            _decimal(row.get("current_usd"), f"{m}.publishers.current_usd", optional=True),
+        )
+        for row in _objects(market.get("publishers") or [], f"{m}.publishers")
+    ]
+    chart = _share_chart(
+        "Marketplace spend", publishers, title="Marketplace spend by publisher",
+        center_label="SaaS", center_value=total,
+    )
+    if chart:
+        chart["layout"] = "half"
+    offers = {
+        "title": "Licensing & SaaS (Marketplace) spend",
+        "description": f"{total} third-party spend ({share} of total); {unowned} has no owner.",
+        "columns": ["Publisher", "Offer", "Plan", "Spend", "Change", "Trend", "Owner", "Unowned"],
+        "rows": rows,
+        "emptyMessage": "No Marketplace or SaaS spend in this period.",
+    }
+    if rows:
+        offers["barColumn"] = "Spend"
+    sections = [offers]
+    if flags:
+        sections.append(
+            {
+                "title": "SaaS flags",
+                "description": "Unowned, new, or fast-growing Marketplace offers.",
+                "columns": ["Flag", "Detail"],
+                "rows": flags,
+            }
+        )
+    return {"metrics": [metric], "charts": [chart], "sections": sections}
+
+
+_MACC_TONE = {"on_track": "good", "at_risk": "warning", "shortfall": "critical"}
+
+
+def _macc_sections(macc):
+    if not isinstance(macc, dict):
+        return {}
+    if not macc.get("available"):
+        reason = _text(macc.get("unavailable_reason"), "result.macc.unavailable_reason")
+        return {
+            "metrics": [
+                {
+                    "label": "MACC burn-down",
+                    "value": "Not available",
+                    "detail": reason or "Needs billing-account read access",
+                    "tone": "neutral",
+                }
+            ]
+        }
+    summary = macc.get("summary")
+    if not isinstance(summary, dict):
+        return {
+            "metrics": [
+                {"label": "MACC burn-down", "value": "No MACC", "detail": "No consumption commitment found"}
+            ]
+        }
+    s = "result.macc.summary"
+    cur = _text(summary.get("currency"), f"{s}.currency") or "USD"
+    status = _text(summary.get("status"), f"{s}.status")
+    commitment = _decimal(summary.get("commitment_amount"), f"{s}.commitment_amount", optional=True)
+    consumed = _decimal(summary.get("consumed_to_date"), f"{s}.consumed_to_date", optional=True)
+    remaining = _decimal(summary.get("remaining_balance"), f"{s}.remaining_balance", optional=True)
+    run_rate = _decimal(summary.get("run_rate_monthly"), f"{s}.run_rate_monthly", optional=True)
+    required = _decimal(summary.get("required_monthly_burn"), f"{s}.required_monthly_burn", optional=True)
+    shortfall = _decimal(summary.get("projected_shortfall"), f"{s}.projected_shortfall", optional=True)
+    end = _text(summary.get("nearest_end_date"), f"{s}.nearest_end_date") or "—"
+    consumed_pct = (
+        _percent(consumed * 100 / commitment) if consumed is not None and commitment else None
+    )
+    metrics = [
+        {
+            "label": "MACC remaining",
+            "value": _money(remaining, cur),
+            "detail": f"{status.replace('_', ' ')}; {consumed_pct or '—'} of {_money(commitment, cur)} consumed; ends {end}",
+            "tone": _MACC_TONE.get(status, "neutral"),
+        },
+        {
+            "label": "MACC monthly burn",
+            "value": _money(run_rate, cur) + "/mo",
+            "detail": f"Needs {_money(required, cur)}/mo; projected shortfall {_money(shortfall, cur)}",
+            "tone": "neutral" if run_rate is None or required is None else "good" if run_rate >= required else "warning",
+        },
+    ]
+    charts = []
+    if consumed is not None and remaining is not None:
+        charts.append(
+            {
+                "type": "doughnut",
+                "label": "MACC balance",
+                "title": "MACC consumed vs remaining",
+                "labels": ["Consumed", "Remaining"],
+                "values": [_chart_number(consumed), _chart_number(remaining)],
+                "tones": ["good", "neutral"],
+                "centerLabel": "Consumed",
+                "centerValue": consumed_pct or "—",
+                "layout": "half",
+            }
+        )
+    if run_rate is not None and required is not None:
+        charts.append(
+            {
+                "type": "bar",
+                "label": "Monthly burn (USD)" if cur == "USD" else f"Monthly burn ({cur})",
+                "title": "MACC burn pace",
+                "description": "Current monthly run rate against the burn needed to finish by the end date.",
+                "labels": ["Current run rate", "Required burn"],
+                "values": [_chart_number(run_rate), _chart_number(required)],
+                "tones": ["good" if run_rate >= required else "warning", "neutral"],
+                "orientation": "horizontal",
+                "valueFormat": "currency",
+                "layout": "half",
+            }
+        )
+    lot_rows = []
+    for index, lot in enumerate(_objects(macc.get("lots") or [], "result.macc.lots")):
+        p = f"result.macc.lots[{index}]"
+        lot_rows.append(
+            [
+                _text(lot.get("name"), f"{p}.name"),
+                _text(lot.get("end_date"), f"{p}.end_date") or "—",
+                _opt_money(lot.get("commitment_amount"), f"{p}.commitment_amount", cur),
+                _opt_money(lot.get("remaining_balance"), f"{p}.remaining_balance", cur),
+                _opt_pct(lot.get("pace_pct"), f"{p}.pace_pct"),
+                _text(lot.get("status"), f"{p}.status"),
+                _text(lot.get("action"), f"{p}.action") or "—",
+            ]
+        )
+    sections = []
+    if lot_rows:
+        sections.append(
+            {
+                "title": "MACC burn-down",
+                "description": "Consumption commitment lots; pace is run rate as a share of the required burn.",
+                "columns": ["Lot", "Ends", "Commitment", "Remaining", "Pace", "Status", "Action"],
+                "rows": lot_rows,
+                "barColumn": "Remaining",
+            }
+        )
+    return {"metrics": metrics, "charts": charts, "sections": sections}
+
+
 def build_cost_overview_model(
     overview,
     *,
@@ -3297,7 +3656,8 @@ def build_cost_anomaly_model(
         warnings=warnings,
         scope_coverage=scope_coverage,
     )
-    return _model(
+    extra = _anomaly_lifecycle_sections(source.get("lifecycle") if source else None)
+    model = _model(
         "FinOps: Cost Anomalies",
         "Daily anomaly scan of the last complete day; the newest day is still settling and is excluded.",
         context,
@@ -3384,6 +3744,7 @@ def build_cost_anomaly_model(
         ],
         _charts(impact_chart),
     )
+    return _add_sections(model, context, extra)
 
 
 def build_cost_allocation_model(
@@ -3660,7 +4021,8 @@ def build_cost_allocation_model(
         metrics.append(
             {"label": "Via tag inheritance", "value": _money(inherited), "detail": "Resource group or subscription tag"}
         )
-    return _model(
+    extra = _marketplace_sections(result.get("marketplace"))
+    model = _model(
         "FinOps: Cost Allocation",
         f"Weekly showback of Azure cost by {dimension} tag with tag coverage and hygiene; recommend-only.",
         context,
@@ -3691,6 +4053,7 @@ def build_cost_allocation_model(
             else None,
         ),
     )
+    return _add_sections(model, context, extra)
 
 
 def build_waste_model(
@@ -3757,7 +4120,8 @@ def build_waste_model(
         warnings=warnings,
         scope_coverage=scope_coverage,
     )
-    return _model(
+    extra = _storage_review_sections(_objects(result.get("findings"), "result.findings"), currency)
+    model = _model(
         "FinOps: Waste Cleanup",
         "Weekly scan for orphaned, idle, and stale resources; confirm with the owner before deleting.",
         context,
@@ -3837,6 +4201,7 @@ def build_waste_model(
             ),
         ),
     )
+    return _add_sections(model, context, extra)
 
 
 def build_commitment_model(
@@ -4037,7 +4402,8 @@ def build_commitment_model(
         scope_coverage=scope_coverage,
         extra_partial=bool(unavailable),
     )
-    return _model(
+    extra = _macc_sections(result.get("macc"))
+    model = _model(
         "FinOps: Commitments",
         "Weekly rate-optimization view: reservations and savings plans, coverage, and Hybrid Benefit. "
         "Optimize usage before committing.",
@@ -4129,6 +4495,455 @@ def build_commitment_model(
         ],
         _charts(coverage_chart),
     )
+    return _add_sections(model, context, extra)
+
+
+# Must match finops-kpi-scorecard savings.SAVINGS_LEDGER_RECORD_PREFIX (parse_savings_ledger).
+SAVINGS_LEDGER_RECORD_PREFIX = "finops-savings-ledger:v1"
+_LEDGER_STATUS_ORDER = {"realized": 0, "not_realized": 1, "actioned": 2, "identified": 3}
+_DECISION_STATUS_ORDER = {"needed": 0, "open": 0, "proposed": 1, "decided": 2, "deferred": 3}
+
+
+def build_executive_value_model(
+    value,
+    *,
+    refreshed_at,
+    scope_summary=None,
+    partial=False,
+    warnings=None,
+    scope_coverage=None,
+):
+    """Adapt the quarterly executive value review to the generic report model.
+
+    `value` bundles deterministic finops-kpi-scorecard outputs for one quarter:
+    {"quarter": "YYYY-Qn",
+     "scorecard": kpi_scorecard(...),                    # maturity posture
+     "spend": {"actual_usd", "budget_usd", "forecast_usd", "previous_usd",
+               "by_month": [{"month", "actual_usd", "budget_usd", "forecast_usd"}]},
+     "unit_economics": unit_economics(...) or a list of them,
+     "unit_cost_trend": [{"period", "unit", "cost_per_unit"}],
+     "effective_savings": effective_savings_rate(...),
+     "savings_ledger": savings_ledger(...),
+     "ledger_records": ledger_records(savings_ledger(...)),
+     "decisions": [{"decision", "owner", "impact_usd", "tradeoff", "due", "status"}]}.
+    Every input is optional; missing ones become warnings and empty sections.
+    """
+
+    value = _object(value, "value")
+    quarter = _text(value.get("quarter"), "value.quarter")
+    scorecard = _optional_object(value.get("scorecard"), "value.scorecard")
+    spend = _optional_object(value.get("spend"), "value.spend")
+    esr = _optional_object(value.get("effective_savings"), "value.effective_savings")
+    ledger = _optional_object(value.get("savings_ledger"), "value.savings_ledger")
+    unit_input = value.get("unit_economics")
+    if isinstance(unit_input, dict):
+        unit_input = [unit_input]
+    generated = []
+
+    # Maturity posture
+    maturity_metric = {"label": "FinOps maturity", "value": "—", "detail": "Scorecard not supplied"}
+    posture_rows = []
+    focus_rows = []
+    if scorecard is None:
+        generated.append("KPI scorecard was not supplied.")
+    else:
+        maturity = _text(scorecard.get("maturity"), "value.scorecard.maturity", default="unknown")
+        score = _decimal(scorecard.get("score_pct"), "value.scorecard.score_pct", optional=True)
+        maturity_metric = {
+            "label": "FinOps maturity",
+            "value": (maturity or "unknown").capitalize(),
+            "detail": f"{_percent(score)} of scored KPIs pass",
+            "tone": _MATURITY_TONE.get(maturity, "neutral"),
+        }
+        for index, row in enumerate(_objects(scorecard.get("kpis"), "value.scorecard.kpis")):
+            prefix = f"value.scorecard.kpis[{index}]"
+            unit = _text(row.get("unit"), f"{prefix}.unit")
+            status = _text(row.get("status"), f"{prefix}.status", default="unknown") or "unknown"
+            if status not in ("fail", "warn"):
+                continue
+            higher = _boolean(row.get("higher_is_better"), f"{prefix}.higher_is_better", default=True)
+            target = _kpi_value(row.get("target"), unit, f"{prefix}.target")
+            if target != "—":
+                target = ("≥ " if higher else "≤ ") + target
+            posture_rows.append(
+                (
+                    _KPI_STATUS_ORDER.get(status, 99),
+                    _text(row.get("capability"), f"{prefix}.capability"),
+                    _text(row.get("name"), f"{prefix}.name"),
+                    _kpi_value(row.get("value"), unit, f"{prefix}.value"),
+                    target,
+                    status,
+                )
+            )
+        posture_rows.sort(key=lambda r: (r[0], r[1].casefold(), r[1], r[2].casefold(), r[2], r[3], r[4]))
+        if "next_iteration_focus" in scorecard:
+            focus = _strings(scorecard.get("next_iteration_focus"), "value.scorecard.next_iteration_focus")
+            focus_rows = [[str(i + 1), name] for i, name in enumerate(focus)]
+
+    # Spend vs plan
+    spend_metric = {"label": "Quarter spend vs budget", "value": "—", "detail": "Spend not supplied"}
+    month_rows = []
+    if spend is None:
+        generated.append("Quarter spend vs plan was not supplied.")
+    else:
+        actual = _decimal(spend.get("actual_usd"), "value.spend.actual_usd", optional=True)
+        budget = _decimal(spend.get("budget_usd"), "value.spend.budget_usd", optional=True)
+        forecast = _decimal(spend.get("forecast_usd"), "value.spend.forecast_usd", optional=True)
+        previous = _decimal(spend.get("previous_usd"), "value.spend.previous_usd", optional=True)
+        detail = []
+        tone = "neutral"
+        if budget:
+            ratio = (actual or Decimal(0)) * 100 / budget
+            detail.append(f"{_percent(ratio)} of {_money(budget)} budget")
+            tone = "critical" if ratio > 100 else "warning" if ratio > 95 else "good"
+        else:
+            detail.append("No budget supplied")
+        if forecast is not None:
+            detail.append(f"forecast {_money(forecast)}")
+        delta = None
+        if previous:
+            change = ((actual or Decimal(0)) - previous) * 100 / previous
+            sign = "+" if change > 0 else ""
+            delta = f"{sign}{_percent(change)} vs prior quarter"
+        spend_metric = _with(
+            {"label": "Quarter spend vs budget", "value": _money(actual), "detail": "; ".join(detail),
+             "tone": tone},
+            delta=delta,
+        )
+        for index, row in enumerate(_objects(spend.get("by_month"), "value.spend.by_month")):
+            prefix = f"value.spend.by_month[{index}]"
+            month_rows.append(
+                (
+                    _text(row.get("month"), f"{prefix}.month"),
+                    _decimal(row.get("actual_usd"), f"{prefix}.actual_usd", optional=True),
+                    _decimal(row.get("budget_usd"), f"{prefix}.budget_usd", optional=True),
+                    _decimal(row.get("forecast_usd"), f"{prefix}.forecast_usd", optional=True),
+                )
+            )
+        month_rows.sort(key=lambda r: (r[0], _decimal_key(r[1]), _decimal_key(r[2]), _decimal_key(r[3])))
+
+    # Effective Savings Rate
+    esr_metric = {"label": "Effective Savings Rate", "value": "—", "detail": "Not supplied"}
+    esr_rows = []
+    esr_spark = None
+    if esr is None:
+        generated.append("Effective Savings Rate was not supplied.")
+    elif not _boolean(esr.get("available"), "value.effective_savings.available"):
+        reason = _text(esr.get("reason"), "value.effective_savings.reason", default="unknown reason")
+        generated.append(f"Effective Savings Rate unavailable: {reason}")
+        esr_metric["detail"] = "Unavailable"
+    else:
+        def esr_money(name):
+            return _money(_decimal(esr.get(name), f"value.effective_savings.{name}", optional=True))
+
+        rate = _decimal(esr.get("esr_pct"), "value.effective_savings.esr_pct", optional=True)
+        esr_metric = {
+            "label": "Effective Savings Rate",
+            "value": _percent(rate),
+            "detail": f"{esr_money('savings_usd')} saved vs {esr_money('on_demand_equivalent_usd')} on-demand",
+            "tone": "neutral" if rate is None else "good" if rate >= 20 else "warning" if rate >= 10 else "critical",
+        }
+        generated.extend(_strings(esr.get("warnings"), "value.effective_savings.warnings"))
+        esr_rows = [
+            ["On-demand equivalent", esr_money("on_demand_equivalent_usd")],
+            ["Actual amortized cost", esr_money("actual_usd")],
+            ["Commitment savings (reservations, savings plans)", esr_money("commitment_savings_usd")],
+            ["Other discounts (negotiated, Hybrid Benefit, credits)", esr_money("other_discount_savings_usd")],
+            ["Unused commitment (lowers ESR)", esr_money("unused_commitment_usd")],
+            ["List-price coverage", _percent(_decimal(esr.get("list_price_coverage_pct"),
+                                                      "value.effective_savings.list_price_coverage_pct",
+                                                      optional=True))],
+        ]
+        by_month = []
+        for index, row in enumerate(_objects(esr.get("by_month"), "value.effective_savings.by_month")):
+            prefix = f"value.effective_savings.by_month[{index}]"
+            by_month.append(
+                (_text(row.get("month"), f"{prefix}.month"),
+                 _decimal(row.get("esr_pct"), f"{prefix}.esr_pct", optional=True))
+            )
+        by_month.sort(key=lambda r: (r[0], _decimal_key(r[1])))
+        esr_spark = _spark([r[1] for r in by_month])
+        if esr_spark:
+            esr_metric["spark"] = esr_spark
+
+    # Realized savings ledger
+    realized_metric = {"label": "Realized savings", "value": "—", "detail": "Ledger not supplied"}
+    ledger_rows = []
+    lifecycle = []
+    if ledger is None:
+        generated.append("Realized-savings ledger was not supplied; only identified savings are known.")
+    else:
+        summary = _object(ledger.get("summary") or {}, "value.savings_ledger.summary")
+
+        def led(name):
+            return _decimal(summary.get(name), f"value.savings_ledger.summary.{name}", optional=True)
+
+        realized = led("realized_monthly_usd")
+        rate = led("realization_rate_pct")
+        realized_metric = {
+            "label": "Realized savings",
+            "value": f"{_money(realized)}/mo",
+            "detail": f"{_money(led('realized_annualized_usd'))}/yr; {_percent(rate)} of closed estimates realized",
+            "tone": "neutral" if rate is None else "good" if rate >= 80 else "warning" if rate >= 50 else "critical",
+        }
+        lifecycle = [
+            ("Identified (open)", led("identified_usd")),
+            ("Actioned", led("actioned_usd")),
+            ("Realized", realized),
+            ("Not realized", led("not_realized_usd")),
+        ]
+        generated.extend(_strings(ledger.get("warnings"), "value.savings_ledger.warnings"))
+        for index, row in enumerate(_objects(ledger.get("entries"), "value.savings_ledger.entries")):
+            prefix = f"value.savings_ledger.entries[{index}]"
+            status = _text(row.get("status"), f"{prefix}.status")
+            if status == "identified":
+                continue
+            ledger_rows.append(
+                (
+                    _LEDGER_STATUS_ORDER.get(status, 99),
+                    status,
+                    _text(row.get("resourceId"), f"{prefix}.resourceId"),
+                    _text(row.get("source"), f"{prefix}.source"),
+                    _decimal(row.get("est_monthly_usd"), f"{prefix}.est_monthly_usd", optional=True),
+                    _decimal(row.get("realized_monthly_usd"), f"{prefix}.realized_monthly_usd", optional=True),
+                    _text(row.get("closed"), f"{prefix}.closed"),
+                )
+            )
+        ledger_rows.sort(
+            key=lambda r: (r[0], -(r[5] or Decimal(0)), -(r[4] or Decimal(0)), r[2].casefold(), r[2], r[3], r[6])
+        )
+    records = []
+    for index, line in enumerate(_strings(value.get("ledger_records"), "value.ledger_records")):
+        if not line.startswith(SAVINGS_LEDGER_RECORD_PREFIX + " "):
+            raise ValueError(f"value.ledger_records[{index}] must start with {SAVINGS_LEDGER_RECORD_PREFIX}")
+        records.append(line)
+    records.sort()
+
+    # Unit economics
+    unit_rows = []
+    unit_metric = {"label": "Unit cost change", "value": "—", "detail": "No unit metric supplied"}
+    worst = None
+    for index, row in enumerate(_objects(unit_input, "value.unit_economics")):
+        prefix = f"value.unit_economics[{index}]"
+        per = _decimal(row.get("per"), f"{prefix}.per", optional=True)
+        unit = _text(row.get("unit"), f"{prefix}.unit", default="unit")
+        label = f"per {_number(per)} {unit}" if per is not None and per != 1 else f"per {unit}"
+        change = _decimal(row.get("change_pct"), f"{prefix}.change_pct", optional=True)
+        trend = _text(row.get("trend"), f"{prefix}.trend", default="unknown")
+        unit_rows.append(
+            [
+                label,
+                _number(_decimal(row.get("cost_per_unit"), f"{prefix}.cost_per_unit", optional=True)),
+                _number(_decimal(row.get("previous_cost_per_unit"), f"{prefix}.previous_cost_per_unit",
+                                 optional=True)),
+                _percent(change),
+                trend,
+                _text(row.get("interpretation"), f"{prefix}.interpretation"),
+            ]
+        )
+        generated.extend(_strings(row.get("warnings"), f"{prefix}.warnings"))
+        if change is not None and (worst is None or change > worst[0]):
+            worst = (change, label, trend)
+    unit_rows.sort(key=lambda r: tuple((cell.casefold(), cell) for cell in r))
+    if worst is not None:
+        sign = "+" if worst[0] > 0 else ""
+        unit_metric = {
+            "label": "Unit cost change",
+            "value": f"{sign}{_percent(worst[0])}",
+            "detail": f"Worst metric: cost {worst[1]} ({worst[2]})",
+            "tone": "good" if worst[0] <= 0 else "warning" if worst[0] <= 10 else "critical",
+        }
+    trend_points = []
+    for index, row in enumerate(_objects(value.get("unit_cost_trend"), "value.unit_cost_trend")):
+        prefix = f"value.unit_cost_trend[{index}]"
+        trend_points.append(
+            (
+                _text(row.get("unit"), f"{prefix}.unit", default="unit"),
+                _text(row.get("period"), f"{prefix}.period"),
+                _decimal(row.get("cost_per_unit"), f"{prefix}.cost_per_unit"),
+            )
+        )
+    trend_points.sort(key=lambda r: (r[0].casefold(), r[0], r[1], r[2]))
+    trend_unit = trend_points[0][0] if trend_points else None
+    trend_series = [r for r in trend_points if r[0] == trend_unit]
+    if worst is not None:
+        spark = _spark([r[2] for r in trend_series])
+        if spark:
+            unit_metric["spark"] = spark
+
+    # Decisions and investment tradeoffs
+    decision_rows = []
+    for index, row in enumerate(_objects(value.get("decisions"), "value.decisions")):
+        prefix = f"value.decisions[{index}]"
+        status = _text(row.get("status"), f"{prefix}.status", default="needed") or "needed"
+        decision_rows.append(
+            (
+                _DECISION_STATUS_ORDER.get(status, 4),
+                _decimal(row.get("impact_usd"), f"{prefix}.impact_usd", optional=True),
+                _text(row.get("decision"), f"{prefix}.decision"),
+                _text(row.get("owner"), f"{prefix}.owner"),
+                _text(row.get("tradeoff"), f"{prefix}.tradeoff"),
+                _text(row.get("due"), f"{prefix}.due"),
+                status,
+            )
+        )
+    decision_rows.sort(
+        key=lambda r: (r[0], -(r[1] or Decimal(0)), r[2].casefold(), r[2], r[3], r[4], r[5], r[6])
+    )
+    if not decision_rows:
+        generated.append("No investment decisions were supplied; add the quarter's tradeoffs for leadership.")
+
+    context = _context(
+        value,
+        refreshed_at=refreshed_at,
+        scope_summary=scope_summary,
+        partial=partial,
+        warnings=warnings,
+        scope_coverage=scope_coverage,
+        extra_warnings=generated,
+    )
+
+    chart = None
+    if month_rows:
+        series = [{"label": "Actual", "values": [_chart_number(r[1] or 0) for r in month_rows], "tone": "neutral"}]
+        if any(r[2] is not None for r in month_rows):
+            series.append({"label": "Budget", "values": [_chart_number(r[2] or 0) for r in month_rows],
+                           "tone": "good"})
+        if any(r[3] is not None for r in month_rows):
+            series.append({"label": "Forecast", "values": [_chart_number(r[3] or 0) for r in month_rows],
+                           "tone": "warning"})
+        chart = {
+            "type": "bar",
+            "label": "Spend vs plan by month (USD)",
+            "labels": [r[0] for r in month_rows],
+            "series": series,
+            "valueFormat": "currency",
+            "orientation": "vertical",
+            "layout": "half",
+        }
+    lifecycle_chart = None
+    if lifecycle and any(v for _, v in lifecycle):
+        lifecycle_chart = {
+            "type": "bar",
+            "label": "Savings lifecycle (USD/month)",
+            "labels": [name for name, _ in lifecycle],
+            "values": [_chart_number(v or 0) for _, v in lifecycle],
+            "tones": ["neutral", "warning", "good", "critical"],
+            "valueFormat": "currency",
+            "orientation": "horizontal",
+            "layout": "half",
+            "description": "Identified savings only count once cost actually drops.",
+        }
+    trend_chart = None
+    if len(trend_series) >= 2:
+        trend_chart = {
+            "type": "line",
+            "label": f"Cost per {trend_unit}",
+            "title": "Unit cost trend",
+            "labels": [r[1] for r in trend_series],
+            "values": [_chart_number(r[2]) for r in trend_series],
+            "valueFormat": "number",
+            "layout": "half",
+        }
+    if chart is None:
+        chart = lifecycle_chart or trend_chart or {
+            "type": "bar",
+            "label": "Savings lifecycle (USD/month)",
+            "labels": ["Identified (open)", "Actioned", "Realized", "Not realized"],
+            "values": [0, 0, 0, 0],
+            "valueFormat": "currency",
+        }
+        extra = [c for c in (lifecycle_chart, trend_chart) if c and c is not chart]
+    else:
+        extra = [lifecycle_chart, trend_chart]
+
+    sections = [
+        {
+            "title": "Decisions needed",
+            "description": "Investment tradeoffs for leadership, open items first, largest impact first. "
+            "Recommend only; nothing is changed automatically.",
+            "columns": ["Decision", "Owner", "Impact / month", "Tradeoff", "Due", "Status"],
+            "rows": [[r[2], r[3], _money(r[1]), r[4], r[5], r[6]] for r in decision_rows],
+            "emptyMessage": "No decisions were supplied for this quarter.",
+        },
+        _half(
+            {
+                "title": "Spend vs plan",
+                "description": "Actual amortized cost against budget and forecast, by month.",
+                "columns": ["Month", "Actual", "Budget", "Forecast"],
+                "rows": [[r[0], _money(r[1]), _money(r[2]), _money(r[3])] for r in month_rows],
+                "emptyMessage": "No monthly spend was supplied.",
+            },
+            "Actual",
+        ),
+        _half(
+            {
+                "title": "Effective Savings Rate",
+                "description": "(On-demand equivalent - actual amortized cost) / on-demand equivalent.",
+                "columns": ["Component", "Value"],
+                "rows": esr_rows,
+                "emptyMessage": "No ESR was computed.",
+            }
+        ),
+        {
+            "title": "Realized savings",
+            "description": "Closed recommendations checked against current cost; realized savings are capped "
+            "at the original estimate.",
+            "columns": ["Status", "Resource", "Source", "Estimated / month", "Realized / month", "Closed"],
+            "rows": [
+                [r[1], _display_resource(r[2]) if r[2] else "(unknown)", r[3], _money(r[4]), _money(r[5]),
+                 r[6] or "—"]
+                for r in ledger_rows
+            ],
+            "emptyMessage": "No recommendation has been closed yet.",
+        },
+        {
+            "title": "Unit economics",
+            "description": "Cost per business unit; falling unit cost with rising spend is healthy growth.",
+            "columns": ["Unit", "Cost per unit", "Previous", "Change", "Trend", "Interpretation"],
+            "rows": unit_rows,
+            "emptyMessage": "No unit metric was supplied.",
+        },
+        _half(
+            {
+                "title": "Maturity posture: KPIs to improve",
+                "description": "Failing, then warning, KPIs from the scorecard.",
+                "columns": ["Capability", "KPI", "Value", "Target", "Status"],
+                "rows": [[r[1], r[2], r[3], r[4], r[5]] for r in posture_rows],
+                "emptyMessage": "Every scored KPI passes.",
+            }
+        ),
+        _half(
+            {
+                "title": "Next FinOps iteration",
+                "description": "Capabilities to focus on next quarter.",
+                "columns": ["Order", "Capability"],
+                "rows": focus_rows,
+                "emptyMessage": "No focus capabilities were supplied.",
+            }
+        ),
+    ]
+    if records:
+        sections.append(
+            {
+                "title": "Savings ledger record",
+                "description": "The next run reads these lines back (parse_savings_ledger) to track "
+                "realization over time.",
+                "columns": ["Record"],
+                "rows": [[line] for line in records],
+                "emptyMessage": "No ledger records.",
+            }
+        )
+    return _model(
+        "FinOps: Executive Value",
+        f"Quarterly executive value review for {quarter or 'the quarter'}: spend vs plan, unit cost, "
+        "Effective Savings Rate, realized savings, decisions needed, and maturity. Recommend only.",
+        context,
+        [maturity_metric, spend_metric, esr_metric, realized_metric, unit_metric],
+        chart,
+        sections,
+        _charts(*extra),
+    )
 
 
 __all__ = [
@@ -4141,6 +4956,7 @@ __all__ = [
     "build_cost_optimization_model",
     "build_cost_overview_model",
     "build_cost_vs_reliability_model",
+    "build_executive_value_model",
     "build_monthly_review_model",
     "build_rightsizing_savings_model",
     "build_sre_agent_spend_model",

@@ -15,7 +15,7 @@ def _load_generator():
 
 def test_every_sample_report_builds_and_renders():
     gen = _load_generator()
-    assert len(gen.REPORTS) == 12
+    assert len(gen.REPORTS) == 13
     for name, build in gen.REPORTS.items():
         html = gen.renderer.render_report(build())
         assert "<html" in html.lower(), name

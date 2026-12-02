@@ -39,6 +39,7 @@ Every report follows the same layout, top to bottom:
 - [SRE Agent Spend](#sre-agent-spend)
 - [Cost vs Reliability](#cost-vs-reliability)
 - [Monthly Review](#monthly-review)
+- [Executive Value](#executive-value)
 - [References](#references)
 
 ## Cost Overview
@@ -67,6 +68,11 @@ For each service, resource group, and resource, the report compares the latest d
 
 Results are ranked by **dollar impact**, not percentage, so a small resource doubling doesn't outrank
 a large one growing 20%.
+
+**Anomaly lifecycle** (shown once tracking is in agent memory): each anomaly keeps a stable ID across
+runs and moves through **new → open → acknowledged → root caused → resolved** (or **recurring** if it
+returns). The report shows unresolved count and impact, mean time to acknowledge and to resolve, the
+share with a root cause, and the linked SRE Agent incident where one exists.
 
 **Why it matters:** catching a spike the next day, instead of on the monthly invoice, limits how much
 it costs.
@@ -121,6 +127,7 @@ Groups cost by the best-populated ownership tag (for example `team`, `owner`, or
 | **Via tag inheritance** | Cost where the tag came from the resource group or subscription, matching Azure Cost Management tag inheritance (a resource's own tag always wins) |
 | **Fully loaded cost** | A team's direct cost plus its share of shared costs, when a split rule is supplied |
 | **Tag hygiene** | One owner spelled several ways (for example `Payments` and `payments`), which splits their spend |
+| **Licensing & SaaS** | Azure Marketplace spend by publisher, offer, and plan, with owner and month-over-month change. Flags unowned offers, new offers, and fast growth |
 
 **Why it matters:** accountability. Teams act on cost they can see is theirs (showback first, then
 chargeback).
@@ -139,6 +146,11 @@ Savings are the resource's full current monthly cost. **Hygiene** items (detache
 items (Log Analytics workspaces that may need a commitment tier or a retention review) carry no
 claimed saving. Idle VMs, unattached disks, and empty App Service plans are covered by
 [Rightsizing Savings](#rightsizing-savings), so nothing is counted twice.
+
+**Storage tier and lifecycle review** lists storage accounts that keep rarely read data on Hot,
+have no lifecycle management policy, use geo-redundancy outside production, or keep large noncurrent
+versions. Tiering savings are net of access and early-deletion charges, use the prices you supply,
+and are review items, so they are not added to the savings total.
 
 **Why it matters:** waste is pure cost with no value, and it's usually the easiest money to recover.
 
@@ -164,6 +176,7 @@ overlap. For example, deleting a VM and buying a reservation for it can't both b
 | **Expiring** | Ends within 60 days without auto-renew |
 | **Potential monthly savings** | From Azure's purchase recommendations. Reservation and savings plan options are alternatives, so they're never added together |
 | **Hybrid Benefit candidates** | Pay-as-you-go Windows or SQL licensing; enable only if you own eligible licenses |
+| **MACC burn-down** | Microsoft Azure Consumption Commitment balance, run rate, and the monthly burn needed by the end date (on track / at risk / shortfall). Needs billing-account read access; otherwise shown as not available |
 
 **Why it matters:** rate optimization lowers the price of what you already use without changing
 workloads. Unused commitments are money already spent for nothing.
@@ -240,10 +253,12 @@ Scores a set of FinOps KPIs as **pass**, **warn**, or **fail** against default t
 | Forecast vs budget | 100% or less | 110% or less |
 | Commitment coverage | 70% or more | 50% or more |
 | Commitment utilization | 95% or more | 80% or more |
+| Effective Savings Rate | 20% or more | 10% or more |
 | Waste as share of spend | 5% or less | 10% or less |
 | Anomaly impact as share of spend | 1% or less | 5% or less |
 | Unit cost change | 0% or less | 10% or less |
 | Forecast accuracy (error) | Under 12% | 20% or less |
+| Savings realization rate | 80% or more | 50% or more |
 
 KPIs with no data are **unknown** and not counted.
 
@@ -259,6 +274,36 @@ quick signal, not a replacement for a formal FinOps assessment.
 
 **Why it matters:** FinOps is an iterative practice. A monthly scorecard shows progress, and routing
 each finding to an owner turns the review into action.
+
+## Executive Value
+
+**Question it answers:** What value did cloud spend deliver this quarter, and what do leaders need
+to decide?
+
+A quarterly view for executives (FinOps Framework *Executive strategy alignment*), refreshed on the
+3rd of January, April, July and October for the quarter that just closed:
+
+- **Spend vs plan**: quarter spend against the budget, the forecast and the prior quarter, by month.
+- **Unit cost**: cost per business unit (for example per 1,000 orders) and its trend. A rising total
+  with a falling unit cost is healthy growth.
+- **Effective Savings Rate (ESR)**: how much less you paid than on-demand list price, from
+  reservations, savings plans and negotiated discounts. Unused commitment lowers it. The list-price
+  coverage note says how much of the spend had a list price to compare against; below 95% the ESR
+  is understated.
+- **Realized savings**: each recommendation is tracked from quarter to quarter as **Identified**
+  (still open), **Actioned** (closed, cost not down yet), **Realized** (cost dropped by at least
+  half the estimate; the saving counted never exceeds the estimate) or **Not realized** (closed for
+  over 30 days with no cost drop). The realization rate is realized ÷ estimated savings for closed
+  recommendations. The report's last section holds the ledger lines the next quarter reads back;
+  the first quarter has no history, so nothing is realized yet.
+- **Decisions needed**: commitment purchases and their lock-in tradeoff, reliability investments
+  or cost cuts, budgets forecast to overrun, and savings not realized, each with an owner and the
+  computed monthly impact.
+- **Maturity posture**: the KPI scorecard's crawl/walk/run indication and the KPIs to improve next.
+
+**Why it matters:** identified savings are only a forecast. Showing what was realized, at what
+effective rate, against the plan, keeps cloud spend tied to business priorities and investment
+decisions.
 
 ## References
 

@@ -11,6 +11,9 @@ after the other FinOps skills have produced their results. It covers the FinOps 
   * route_to_owners               group findings (waste, rightsizing, anomalies...) by the
                                   accountable owner tag so each team gets its own action list
 
+The sibling module savings.py computes the Effective Savings Rate and the realized-savings
+ledger; pass their results as `effective_savings` / `savings_ledger` to kpi_scorecard.
+
 Inputs are the outputs of the sibling skills (allocate_costs, find_waste, recommend_rightsizing,
 analyze_commitments, evaluate_budgets, detect_anomalies) plus UsageDetails rows already prepared
 and scope-filtered with finops-managed-scope `prepare_usage_details`. Every input is optional: a
@@ -42,6 +45,9 @@ DEFAULT_TARGETS = {
     "unit_cost_change_pct": {"target": 0.0, "warn": 10.0, "higher_is_better": False},
     # Microsoft FinOps forecasting guidance: variance under 12% is optimized, 12-20% acceptable.
     "forecast_accuracy_pct": {"target": 12.0, "warn": 20.0, "higher_is_better": False},
+    # FinOps practice values, not Microsoft-published: tune per customer. ESR from savings.py.
+    "effective_savings_rate_pct": {"target": 20.0, "warn": 10.0, "higher_is_better": True},
+    "savings_realization_pct": {"target": 80.0, "warn": 50.0, "higher_is_better": True},
 }
 
 OWNER_TAG_KEYS = ("owner", "team", "costCenter", "service", "app")
@@ -617,6 +623,8 @@ def kpi_scorecard(
     advisor_cost_score=None,
     prior_forecast_source=None,
     period_days=None,
+    effective_savings=None,
+    savings_ledger=None,
 ):
     """Score the FinOps practice against KPI targets, including tag and budget governance checks.
 
@@ -641,6 +649,9 @@ def kpi_scorecard(
     period_days    days covered by allocation total_usd; scales that total to a 30-day month for
                    the waste KPI and sets the daily-spend denominator of the anomaly KPI. Without
                    it the forecast's 30-day run rate is used, then total/30
+    effective_savings  savings.effective_savings_rate() result -> Effective Savings Rate %
+    savings_ledger savings.savings_ledger() result -> realized % of closed recommendations'
+                   estimates (realization rate), plus realized monthly savings as a benchmark
 
     Each KPI: {id, name, capability, value, unit, target, higher_is_better, status, action,
     detail}. status is pass | warn | fail | unknown (source not provided). The maturity indication
@@ -758,6 +769,16 @@ def kpi_scorecard(
     add("commitment_utilization_pct", "Average commitment utilization (30d)", "Rate optimization",
         round(sum(utils) / len(utils), 1) if utils else None, "%",
         "Exchange or re-scope under-utilized reservations, or move eligible workloads onto them.")
+    esr = esr_detail = None
+    if effective_savings and effective_savings.get("available"):
+        esr = _num(effective_savings.get("esr_pct"))
+        esr_detail = {key: effective_savings.get(key) for key in (
+            "on_demand_equivalent_usd", "actual_usd", "savings_usd", "unused_commitment_usd",
+            "list_price_coverage_pct")}
+    add("effective_savings_rate_pct", "Effective Savings Rate (vs on-demand equivalent)",
+        "Rate optimization", esr, "%",
+        "ESR is low: raise commitment coverage on stable usage, fix under-utilized commitments, "
+        "and apply Azure Hybrid Benefit or negotiated discounts.", esr_detail)
 
     # Usage optimization (waste + rightsizing). Savings are monthly, so compare them with monthly
     # spend: scale a partial or multi-month total by period_days rather than dividing a month of
@@ -776,6 +797,14 @@ def kpi_scorecard(
     add("waste_pct", "Addressable waste as % of spend", "Workload optimization",
         _pct(waste_usd, monthly_total) if (waste_usd is not None and monthly_total) else None, "%",
         "Work the waste and rightsizing lists by owner (route_to_owners).", waste_detail)
+    ledger_summary = (savings_ledger or {}).get("summary") or {}
+    realization = _num(ledger_summary.get("realization_rate_pct"))
+    add("savings_realization_pct", "Closed recommendations' savings realized in cost",
+        "Workload optimization (realized savings)", realization, "%",
+        "Savings are not showing up in cost: confirm actions were completed, check for "
+        "replacement resources, and reset estimates that over-promised.",
+        {key: ledger_summary.get(key) for key in ("realized_monthly_usd", "not_realized_usd",
+                                                  "actioned_usd")} if realization is not None else None)
 
     # Anomaly management: only cost increases count against the KPI. detect_anomalies reports the
     # same spike once per dimension (meter category, resource group, resource), so count each day
@@ -834,6 +863,16 @@ def kpi_scorecard(
                            "value": len(ups), "unit": "count"})
         benchmarks.append({"id": "anomaly_impact_usd", "name": "Cost impact of anomalies",
                            "value": round(impact or 0.0, 2), "unit": "USD"})
+    if savings_ledger is not None:
+        benchmarks.append({"id": "realized_savings_monthly_usd", "name": "Realized monthly savings",
+                           "value": _num(ledger_summary.get("realized_monthly_usd")) or 0.0,
+                           "unit": "USD"})
+        benchmarks.append({"id": "identified_savings_monthly_usd",
+                           "name": "Identified savings not yet actioned",
+                           "value": _num(ledger_summary.get("identified_usd")) or 0.0, "unit": "USD"})
+    if esr is not None:
+        benchmarks.append({"id": "effective_savings_usd", "name": "Savings vs on-demand equivalent",
+                           "value": _num(effective_savings.get("savings_usd")) or 0.0, "unit": "USD"})
     score_value = _num(advisor_cost_score)
     if score_value is not None:
         benchmarks.append({"id": "advisor_cost_score", "name": "Azure Advisor Cost score",

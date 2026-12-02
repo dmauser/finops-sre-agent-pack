@@ -268,3 +268,108 @@ def test_shared_scope_benefit_recommendations_are_excluded_for_managed_scope():
     )
     assert out["purchases"] == []
     assert any("Shared-scope" in w for w in out["warnings"])
+
+
+ACCOUNT = "/providers/Microsoft.Billing/billingAccounts/1234:5678"
+
+
+def _lot(name, *, original=120000.0, closed=None, used=None, status="Active",
+         start="2025-01-01T00:00:00Z", end="2025-12-31T00:00:00Z", source="ConsumptionCommitment",
+         **extra):
+    props = {"source": source, "status": status, "startDate": start, "expirationDate": end,
+             "purchasedDate": "2024-12-15T00:00:00Z", **extra}
+    if original is not None:
+        props["originalAmount"] = {"currency": "USD", "value": original}
+    if closed is not None:
+        props["closedBalance"] = {"currency": "USD", "value": closed}
+    if used is not None:
+        props["usedAmount"] = {"currency": "USD", "value": used}
+    return {"id": f"{ACCOUNT}/providers/Microsoft.Consumption/lots/{name}", "name": name,
+            "type": "Microsoft.Consumption/lots", "properties": props}
+
+
+def _invoices(name, amount, months=(2, 3, 4, 5, 6)):
+    return [{"properties": {
+        "lotId": f"{ACCOUNT}/providers/Microsoft.Consumption/lots/{name}",
+        "lotSource": "ConsumptionCommitment", "eventType": "SettledCharges",
+        "transactionDate": f"2025-{m:02d}-05T00:09:13Z",
+        "charges": {"currency": "USD", "value": -amount}}} for m in months]
+
+
+MACC_TODAY = date(2025, 6, 15)
+
+
+def test_macc_trailing_burn_forecasts_on_track_and_overage():
+    lots = [_lot("G1", closed=60000.0)]
+    result = analyze(as_of=MACC_TODAY, macc_lots=lots, macc_events=_invoices("G1", 12000.0))
+    lot = result["macc"]["lots"][0]
+    months_left = (date(2025, 12, 31) - date(2025, 6, 5)).days / commit.DAYS_PER_MONTH
+    assert lot["balance_as_of"] == "2025-06-05"
+    assert lot["consumed_to_date"] == 60000.0 and lot["consumed_pct"] == 50.0
+    assert lot["forecast_basis"] == "trailing_3_invoice_months"
+    assert lot["run_rate_monthly"] == 12000.0
+    assert lot["required_monthly_burn"] == round(60000.0 / months_left, 2)
+    assert lot["projected_overage"] == round(12000.0 * months_left - 60000.0, 2)
+    assert lot["projected_shortfall"] == 0.0
+    assert lot["status"] == "on_track"
+    assert result["headline"]["macc_status"] == "on_track"
+    assert result["macc"]["summary"]["remaining_balance"] == 60000.0
+
+
+def test_macc_pace_just_below_required_is_at_risk_far_below_is_shortfall():
+    at_risk = commit.analyze_macc([_lot("G1", closed=70000.0)], _invoices("G1", 10000.0),
+                                  as_of=MACC_TODAY)
+    assert 90.0 <= at_risk["lots"][0]["pace_pct"] < 100.0
+    assert at_risk["status"] == "at_risk"
+    short = commit.analyze_macc([_lot("G1", closed=70000.0)], _invoices("G1", 2000.0),
+                                as_of=MACC_TODAY)
+    lot = short["lots"][0]
+    assert lot["status"] == "shortfall" and lot["projected_shortfall"] > 0
+    assert any("milestones" in w for w in short["warnings"])
+
+
+def test_macc_without_events_uses_lifetime_average_and_warns():
+    # Microsoft Learn sample lot: 10,000 USD commitment, 9,899.42 remaining.
+    lot = _lot("G2", original=10000.0, closed=9899.42, start="2021-03-01T00:00:00Z",
+               end="2024-02-28T00:00:00Z")
+    result = commit.analyze_macc([lot], as_of=date(2021, 6, 1))
+    row = result["lots"][0]
+    assert row["consumed_source"] == "originalAmount-closedBalance"
+    assert row["consumed_to_date"] == 100.58
+    assert row["forecast_basis"] == "lifetime_average"
+    assert row["lifetime_monthly_burn"] == round(100.58 / (92 / commit.DAYS_PER_MONTH), 2)
+    assert row["status"] == "shortfall"
+    assert any("No MACC events supplied" in w for w in result["warnings"])
+
+
+def test_macc_terminal_states_credit_lots_and_contributor():
+    lots = [
+        _lot("done", closed=0.0, status="Complete", start="2023-01-01", end="2023-12-31"),
+        _lot("old", closed=500.0, status="Expired", start="2022-01-01", end="2022-12-31"),
+        _lot("credit", closed=50.0, source="PromotionalCredit"),
+        _lot("contrib", original=None, closed=40000.0, used=80000.0, organizationType="Contributor"),
+    ]
+    result = commit.analyze_macc(lots, _invoices("contrib", 15000.0), as_of=MACC_TODAY)
+    by_name = {r["name"]: r for r in result["lots"]}
+    assert set(by_name) == {"done", "old", "contrib"} and result["ignored_lot_count"] == 1
+    assert by_name["done"]["status"] == "met"
+    assert by_name["old"]["status"] == "shortfall"
+    assert by_name["contrib"]["consumed_source"] == "usedAmount"
+    assert by_name["contrib"]["commitment_amount"] is None
+    assert by_name["contrib"]["status"] == "on_track"
+    assert result["summary"]["active_lot_count"] == 1
+    assert result["summary"]["commitment_amount"] is None
+    assert any("Contributor" in w for w in result["warnings"])
+    assert commit.analyze_macc([lots[2]], as_of=MACC_TODAY)["status"] == "none"
+
+
+def test_macc_unavailable_is_not_reported_as_no_macc():
+    result = analyze(as_of=MACC_TODAY, macc_lots=[_lot("G1", closed=1.0)],
+                     macc_unavailable="403 on billing account lots")
+    macc = result["macc"]
+    assert macc["available"] is False and macc["status"] == "not_available"
+    assert macc["lots"] == [] and macc["summary"] is None
+    assert result["headline"]["macc_status"] == "not_available"
+    assert any(w.startswith("MACC burn-down not available (403") for w in result["warnings"])
+    skipped = analyze(as_of=MACC_TODAY)
+    assert skipped["macc"] is None and skipped["headline"]["macc_status"] is None

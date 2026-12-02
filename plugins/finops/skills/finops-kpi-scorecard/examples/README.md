@@ -52,6 +52,44 @@ routing = module.route_to_owners(
 )
 assert routing["owners"][0]["owner"] == "payments"
 assert routing["unrouted_usd"] == 3.65
+
+# Effective Savings Rate and the realized-savings ledger (bundled savings.py).
+spec = importlib.util.spec_from_file_location(
+    "savings", Path("plugins/finops/skills/finops-kpi-scorecard/savings.py"))
+savings = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(savings)
+
+vm = f"{sub}/resourceGroups/app/providers/Microsoft.Compute/virtualMachines/vm1"
+disk = f"{sub}/resourceGroups/app/providers/Microsoft.Compute/disks/d1"
+esr = savings.effective_savings_rate([
+    {"date": "2025-05-10", "costInUSD": 700, "paygCostInUSD": 1000,
+     "pricingModel": "Reservation", "chargeType": "Usage", "resourceId": vm},
+    {"date": "2025-05-11", "costInUSD": 300, "paygCostInUSD": 300,
+     "pricingModel": "OnDemand", "chargeType": "Usage", "resourceId": disk},
+    {"date": "2025-05-12", "costInUSD": 50, "chargeType": "UnusedReservation"},
+    {"date": "2025-05-01", "costInUSD": 5000, "chargeType": "Purchase"},  # amortized elsewhere
+])
+assert esr["esr_pct"] == 19.2 and esr["unused_commitment_usd"] == 50.0
+
+# Run 1 identifies two recommendations; its record lines are saved in the report.
+first = savings.savings_ledger(
+    [], [{"resourceId": vm, "estMonthlySavingsUsd": 200, "source": "rightsizing"},
+         {"resourceId": disk, "estMonthlySavingsUsd": 40, "source": "waste"}],
+    as_of=date(2025, 5, 1), resource_costs={vm: 600, disk: 40})
+record_text = "\n".join(savings.ledger_records(first))
+# Run 2 reads them back: both findings are gone, the VM cost fell $220 (claimed: the $200
+# estimate) and the disk no longer bills.
+second = savings.savings_ledger(
+    savings.parse_savings_ledger(record_text), [],
+    as_of=date(2025, 6, 1), resource_costs={vm: 380})
+assert second["summary"]["realized_monthly_usd"] == 240.0
+assert second["summary"]["realization_rate_pct"] == 100.0
+
+value_card = module.kpi_scorecard(effective_savings=esr, savings_ledger=second,
+                                  as_of=date(2025, 6, 1))
+by_id = {kpi["id"]: kpi for kpi in value_card["kpis"]}
+assert by_id["effective_savings_rate_pct"]["status"] == "warn"  # 19.2% < 20% target
+assert by_id["savings_realization_pct"]["status"] == "pass"
 ```
 
 Representative scorecard output (abridged):
@@ -73,7 +111,9 @@ Representative scorecard output (abridged):
     {"id": "commitment_utilization_pct", "value": null, "target": 95.0, "status": "unknown"},
     {"id": "waste_pct", "value": 7.3, "target": 5.0, "status": "warn"},
     {"id": "anomaly_impact_pct", "value": 21.4, "target": 1.0, "status": "fail"},
-    {"id": "unit_cost_change_pct", "value": -7.7, "target": 0.0, "status": "pass"}
+    {"id": "unit_cost_change_pct", "value": -7.7, "target": 0.0, "status": "pass"},
+    {"id": "effective_savings_rate_pct", "value": null, "target": 20.0, "status": "unknown"},
+    {"id": "savings_realization_pct", "value": null, "target": 80.0, "status": "unknown"}
   ],
   "uncovered_budget_scopes": ["/subscriptions/111"]
 }

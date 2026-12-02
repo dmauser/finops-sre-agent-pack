@@ -35,6 +35,7 @@ from models import (
     build_cost_optimization_model,
     build_cost_overview_model,
     build_cost_vs_reliability_model,
+    build_executive_value_model,
     build_monthly_review_model,
     build_rightsizing_savings_model,
     build_sre_agent_spend_model,
@@ -62,7 +63,7 @@ model = build_budget_status_model(
 path = write_report(model, "finops-budget-status.html")
 ```
 
-All twelve functions have the same keyword-only context arguments:
+All thirteen functions have the same keyword-only context arguments:
 
 ```text
 (*, refreshed_at, scope_summary=None, partial=False,
@@ -96,6 +97,7 @@ All twelve functions have the same keyword-only context arguments:
 | `build_monthly_review_model(review, ...)` | `{"month", "scorecard", "forecast", "month_over_month", "routing", "unit_economics", "sre_agents"}` holding `kpi_scorecard`, `forecast_spend`, `month_over_month`, `route_to_owners`, `unit_economics`, and `analyze_sre_agent_costs` outputs. Only `scorecard` is required; missing inputs become warnings. |
 | `build_cost_anomaly_model(result, ...)` | The list returned by `detect_anomalies`, or `{"date", "anomalies", "credits", "daily"}` where `credits` is `summarize_credits` output and `daily` is `[{date, cost_usd}]` for the trend chart. Anomalies may carry optional `cause` or `candidate_causes`. |
 | `build_cost_allocation_model(result, ...)` | The object returned by `allocate_costs`, optionally with `month_over_month` set to the `month_over_month` output and `period` set to the analyzed date range text. Unallocated and undistributed shared cost stay visible as their own rows. |
+| `build_executive_value_model(value, ...)` | `{"quarter", "scorecard", "spend", "unit_economics", "unit_cost_trend", "effective_savings", "savings_ledger", "ledger_records", "decisions"}` holding `kpi_scorecard`, spend vs plan (`actual_usd`, `budget_usd`, `forecast_usd`, `previous_usd`, `by_month` of `{month, actual_usd, budget_usd, forecast_usd}`), `unit_economics` (one or a list), `[{period, unit, cost_per_unit}]`, `effective_savings_rate`, `savings_ledger`, `ledger_records(...)` lines, and `[{decision, owner, impact_usd, tradeoff, due, status}]` (finops-kpi-scorecard `scorecard.py`/`savings.py`). Every key except `quarter` is optional; missing inputs become warnings. The ledger record lines are rendered verbatim so the next quarter's run can read them back with `parse_savings_ledger`; a line without the `finops-savings-ledger:v1 ` prefix raises `ValueError`. |
 | `build_waste_model(result, ...)` | The object returned by `find_waste`. |
 | `build_commitment_model(result, ...)` | The object returned by `analyze_commitments`. Pass `inventory_unavailable` to the helper on a 403 so the report shows "unknown" and is marked partial instead of "no commitments". |
 

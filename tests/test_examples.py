@@ -21,6 +21,7 @@ SKILL_NAMES = (
     "finops-commitment-advisor",
     "finops-kpi-scorecard",
     "finops-carbon-optimization",
+    "finops-cost-estimator",
 )
 
 

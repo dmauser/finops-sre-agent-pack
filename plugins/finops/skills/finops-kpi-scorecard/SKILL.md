@@ -1,6 +1,6 @@
 ---
 name: finops-kpi-scorecard
-description: Run the FinOps practice, read-only. Forecasts month-end and next-month spend with a confidence band, computes unit economics (cost per request/order/user), scores FinOps KPIs (allocation, tag and budget governance, forecast vs budget, commitment coverage/utilization, waste, anomaly impact, unit-cost trend) with a Crawl/Walk/Run indication, and routes every finding to its accountable owner tag. Uses the bundled scorecard.py with the runtime's sandbox Python tool over the results of the other FinOps skills. Use for the monthly FinOps review, "are we on track for budget", "what is our cost per transaction", "how mature is our FinOps", and "send each team its cleanup list".
+description: Run the FinOps practice, read-only. Forecasts month-end and next-month spend with a confidence band, computes unit economics (cost per request/order/user), scores FinOps KPIs (allocation, tag and budget governance, forecast vs budget, commitment coverage/utilization, Effective Savings Rate, realized savings, waste, anomaly impact, unit-cost trend) with a Crawl/Walk/Run indication, and routes every finding to its accountable owner tag. Uses the bundled scorecard.py with the runtime's sandbox Python tool over the results of the other FinOps skills. Use for the monthly FinOps review, the quarterly executive value review, "are we on track for budget", "what is our effective savings rate", "how much of the identified savings did we actually realize", "what is our cost per transaction", "how mature is our FinOps", and "send each team its cleanup list".
 ---
 
 ## When to use this skill
@@ -13,9 +13,14 @@ on top of what the other skills already found:
   whether it is improving while spend grows.
 - **KPIs and governance checks**: allocation %, untagged spend, tag hygiene, budget coverage of
   every managed scope, budgets over, forecast vs budget, forecast accuracy, commitment coverage and
-  utilization, addressable waste %, anomaly impact %, unit-cost change; with pass/warn/fail and a
+  utilization, Effective Savings Rate (ESR), savings realization rate, addressable waste %, anomaly
+  impact %, unit-cost change; with pass/warn/fail and a
   maturity indication (crawl/walk/run). Unscored benchmarks are also reported: anomaly count and
-  impact, and the Azure Advisor Cost score.
+  impact, the Azure Advisor Cost score, and identified vs realized monthly savings.
+- **Value realized** (FinOps Framework *KPIs and benchmarking*, *Rate optimization*): the ESR —
+  how much less you pay than on-demand list price — and a recommendation lifecycle ledger
+  (identified → actioned → realized / not realized) that reports savings only once cost actually
+  dropped. See "Effective Savings Rate and realized savings" below.
 - **Accountability**: one action list per owner/team from waste, rightsizing and anomaly findings.
 - **Practice operations**: the next FinOps iteration's focus, assessment cadence, steering
   committee, onboarding, education and chargeback sequencing. See
@@ -64,6 +69,8 @@ Run, or reuse from the same conversation turn, the results of:
 | `rows` | prepared AmortizedCost UsageDetails, trailing **60 days** | forecast |
 | `prior_forecast`, `actual_spend` | `prior_forecast_inputs(daily, closed_month, record_text=...)` (see below) | forecast accuracy |
 | `advisor_cost_score` | `GET .../providers/Microsoft.Advisor/advisorScore/Cost` (see the practice guide) | benchmark |
+| `effective_savings` | `savings.effective_savings_rate(rows)` over the same AmortizedCost rows (see below) | ESR |
+| `savings_ledger` | `savings.savings_ledger(previous, findings, ...)` (see below) | savings realization, realized savings |
 
 Every input is optional; a missing input makes its KPI `unknown` rather than failing. Say which
 inputs were missing in the report.
@@ -166,9 +173,75 @@ owners = route_to_owners(waste["findings"] + rightsizing, tags=resource_tags, so
     are monthly. Show them as "$X/day".
   - Anomalies on a `resourceGroup` or `meterCategory` dimension have no single resource to tag, so
     they are returned in `scope_level`, not `unrouted`.
+- `effective_savings_rate_pct` passes at ≥ 20% and warns from 10%; `savings_realization_pct`
+  (realized ÷ estimated savings over closed recommendations) passes at ≥ 80% and warns from 50%.
+  Both are FinOps Foundation practice targets, not Microsoft-published numbers; override them with
+  `targets=` when the customer agreed others. With a ledger, `benchmarks` also carries
+  `realized_savings_monthly_usd` and `identified_savings_monthly_usd`; with an ESR,
+  `effective_savings_usd`.
 - `waste_pct` counts each resource once: waste findings already reported by rightsizing are
   skipped, matching the Cost Optimization report. Pass the full `find_waste` result (with
   `findings`); a headline-only waste input cannot be de-duplicated.
+
+### Step 2b — Effective Savings Rate and realized savings (bundled savings.py)
+
+```
+read_skill_file(skill_name="finops-kpi-scorecard", file_path="savings.py")
+```
+
+```python
+from savings import (effective_savings_rate, monthly_resource_costs, savings_ledger,
+                     ledger_records, parse_savings_ledger)
+
+esr = effective_savings_rate(prepared["included_rows"])
+previous = parse_savings_ledger(previous_report_content or "")
+ledger = savings_ledger(previous, open_findings, as_of=run_date,
+                        resource_costs=monthly_resource_costs(last_30_day_rows, days=30))
+records = ledger_records(ledger)  # pass to the report model so the next run can read them back
+card = kpi_scorecard(..., effective_savings=esr, savings_ledger=ledger)
+```
+
+**ESR** = (on-demand-equivalent cost − actual amortized cost) ÷ on-demand-equivalent cost, over
+the period. It is read-only and needs no extra query: the AmortizedCost UsageDetails rows already
+carry the list/pay-as-you-go price. Keep these columns when projecting rows:
+
+- actual cost: `costInUSD` / `effectiveCost` (reservation and savings plan usage at its
+  amortized, discounted price);
+- on-demand equivalent: `paygCostInUSD` (modern schema) or `payGPrice × quantity`; FOCUS exports
+  use `ListCost` / `EffectiveCost`;
+- `pricingModel` (`Reservation`, `SavingsPlan`, `OnDemand`, `Spot`) and `chargeType`.
+
+Rules: `UnusedReservation` / `UnusedSavingsPlan` rows add to actual cost with no on-demand
+equivalent, so unused commitment lowers the ESR (reported as `unused_commitment_usd`). `Purchase`,
+`Refund`, tax and rounding rows are excluded (`rows_excluded`) because amortized usage already
+spreads purchases. Rows with no list price count as no saving and lower
+`list_price_coverage_pct`; below 95% a warning says the ESR is understated. The result splits
+`commitment_savings_usd` (reservations and savings plans) from `other_discount_savings_usd`
+(negotiated/EA, Spot, Hybrid Benefit-adjusted prices) and gives a `by_month` trend.
+`available: false` with a `reason` means no usable usage rows.
+
+**Realized-savings ledger.** Identified savings are a forecast; the ledger tracks each
+recommendation by (resourceId, source) across runs:
+
+| Status | Meaning |
+| --- | --- |
+| `identified` | still recommended this run (baseline cost and first-seen date are kept) |
+| `actioned` | no longer recommended, but cost has not dropped yet (within `grace_days`, 30) or no cost data |
+| `realized` | cost fell by ≥ half the estimate; the saving claimed is capped at the estimate, and a resource absent from the cost data counts as deleted |
+| `not_realized` | closed for longer than `grace_days` without the cost drop |
+
+`realized` and `not_realized` are kept for `retain_days` (365) and reopen as `identified` if the
+finding returns. `summary` reports `identified_usd`, `actioned_usd`, `realized_monthly_usd`,
+`realized_annualized_usd`, `newly_realized_usd`, `not_realized_usd`, `realization_rate_pct` and
+`avg_days_to_action`. Findings without a `resourceId` cannot be tracked and are counted in
+`untracked_findings`.
+
+Persist the ledger in the report itself: the executive value report renders one line per entry,
+`finops-savings-ledger:v1 key=<url-encoded resourceId> source=... status=... est=... baseline=...
+identified=... closed=... realized=...`. The next run calls GetReport on the same report and
+`parse_savings_ledger(content)`; agent memory with the same lines works too. On the first run the
+ledger starts empty and nothing is realized yet — say so rather than reporting zero savings as a
+result.
 
 ### Step 3 — Report
 
@@ -196,6 +269,41 @@ After reporting, refresh the shared Live Report `FinOps: Monthly Review` so the 
 3. Load `finops-report-renderer`, its SKILL.md, exact `models.py`, and exact `render.py`. With `datetime.now(timezone.utc)`, call `build_monthly_review_model({"month": ..., "scorecard": kpi_scorecard_result, "forecast": ..., "month_over_month": ..., "routing": ..., "unit_economics": ...}, ...)` with `partial`, warnings, and scope coverage; do not construct the model or HTML by hand. Run `write_report(model, "finops-monthly-review.html")`.
 4. SaveReport the static file with `allowedTools: []`, name `FinOps: Monthly Review`, and the reused `reportId`. Return the saved report id and version. A report-tool failure never suppresses the analysis result.
 
+### Step 5 — Quarterly executive value review
+
+The `executive-value-report` scheduled task (or a chat request for "the quarterly executive value
+report") follows this contract for the calendar quarter that just closed:
+
+1. **Data**: pull AmortizedCost UsageDetails **once** per effective scope for exactly the closed
+   quarter with `startDate`/`endDate` (never the current partial quarter), keeping the ESR pricing
+   columns (`paygCostInUSD` or `payGPrice` + `quantity`, `pricingModel`, `chargeType`,
+   `resourceId`), using the `finops-managed-scope` fast-paging contract and its partial-range
+   labelling. Get the prior quarter's total with one read-only Cost Management `query`
+   (AmortizedCost, monthly granularity) per scope; omit `previous_usd` when it fails. Every step
+   slices this one dataset; do not re-pull.
+2. **Findings**: run the `finops-cost-optimization-report` contract (including commitments) and the
+   `finops-cost-vs-reliability` contract over the last 30 days of that dataset.
+3. **Value**: Step 2b on the quarter's rows (`effective_savings_rate`) and on the open waste,
+   rightsizing and commitment findings, reading the previous ledger with
+   `parse_savings_ledger(<GetReport content of FinOps: Executive Value>)`, `as_of` = the first day
+   after the quarter, and `monthly_resource_costs(<last 30 days>, days=30)`.
+4. **Plan**: `evaluate_budgets`; quarter actual vs budget (sum of the monthly amounts) and, per
+   month, actual vs budget vs forecast; `unit_economics` quarter vs prior quarter only with a real
+   unit metric, plus the per-month cost per unit as `unit_cost_trend`.
+5. **Scorecard**: `kpi_scorecard(..., effective_savings=esr, savings_ledger=ledger)` with
+   `period_days` = days actually analyzed.
+6. **Decisions needed** (at most eight), only from computed results, each with owner and computed
+   monthly impact (empty when no helper computed one): commitment purchases with their term and
+   lock-in tradeoff, cost-vs-reliability investments or cost-cut flags, budgets forecast over,
+   not-realized savings to escalate, and `next_iteration_focus`.
+7. **Report**: `build_executive_value_model({"quarter", "scorecard", "spend", "unit_economics",
+   "unit_cost_trend", "effective_savings", "savings_ledger", "ledger_records", "decisions"}, ...)`
+   from `finops-report-renderer`. Always pass `ledger_records(ledger)`: they are what next
+   quarter's run reads back. Save as `FinOps: Executive Value`.
+8. **Summary**: spend vs budget and prior quarter, unit-cost trend, ESR with list-price coverage,
+   realized vs identified savings (monthly and annualized) and realization rate, decisions with
+   owner and impact, maturity and next focus. Label partial inputs. Recommend only.
+
 ## Operating the practice with SRE Agent
 
 These patterns turn the scorecard into a running FinOps operating model. They use SRE Agent
@@ -204,6 +312,11 @@ features configured by the customer; this skill and `finops-investigator` stay r
 - **Monthly FinOps review**: the `monthly-finops-review` scheduled task runs this skill on the 1st of
   each month, saves the `FinOps: Monthly Review` Live Report, and posts the scorecard, forecast,
   month-over-month variance and owner action lists.
+- **Quarterly executive value review**: the `executive-value-report` scheduled task runs this
+  skill (with `savings.py`) on the 3rd of January, April, July and October for the closed quarter
+  and saves the `FinOps: Executive Value` Live Report: spend vs budget and forecast, unit-cost
+  trend, ESR, realized savings, decisions needed and maturity posture (FinOps Framework
+  *Executive strategy alignment*).
 - **Alert-triggered investigations**: send Cost Management anomaly alerts, budget alerts (actual and
   forecast thresholds) and Azure Monitor alerts to an action group that the SRE Agent receives as
   incidents. Create an incident response plan that matches them (for example title contains

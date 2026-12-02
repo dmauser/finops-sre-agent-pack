@@ -23,6 +23,13 @@ Savings normalization (both verified against the API reference samples):
 Reservation and savings plan recommendations cover the same eligible usage. They are
 ALTERNATIVES, never additive: the headline uses the larger of the two families, and within
 a family only the best term per SKU/scope is counted.
+
+  * macc           Microsoft Azure Consumption Commitment burn-down (analyze_macc) from the
+                   billing-account Consumption `lots` (source ConsumptionCommitment) and,
+                   optionally, `events` responses: consumed-to-date, run-rate forecast to the
+                   end date, projected shortfall/overage, required monthly burn and status.
+                   When the caller cannot read the billing account it is reported as
+                   "not_available", never as "no MACC".
 """
 
 from datetime import date, datetime
@@ -325,12 +332,285 @@ def _hybrid_benefit(vms, sql_vms, costs, managed_scopes):
     return candidates
 
 
+DAYS_PER_MONTH = 365.25 / 12
+_MACC_SOURCE = "consumptioncommitment"
+_MACC_MIN_HISTORY_DAYS = 28
+_MACC_SEVERITY = {"shortfall": 6, "at_risk": 5, "unknown": 4, "on_track": 3,
+                  "not_started": 2, "met": 1, "canceled": 0}
+_MACC_ACCESS = ("billing account Owner, Contributor or Reader (Microsoft Customer Agreement) or "
+                "Enterprise Administrator (Enterprise Agreement); subscription RBAC does not grant "
+                "billing-account read, and only direct MCA/EA accounts expose MACC")
+_MACC_ELIGIBILITY_NOTE = (
+    "Only MACC-eligible spend decrements the commitment: Azure services plus Azure Marketplace "
+    "offers badged 'Azure benefit eligible' bought through the Azure portal on a subscription "
+    "tied to the agreement (100% of the pretax amount). Usage covered by Azure credits or Azure "
+    "prepayment does not decrement MACC (the prepayment purchase itself does), and charges "
+    "covered by shortfall credits do not accrue. Balances update per invoice, not daily."
+)
+_MACC_ACTIONS = {
+    "met": "Commitment met; no action required",
+    "on_track": "On pace to meet the commitment by the end date; keep monitoring each invoice",
+    "at_risk": "Burn is slightly below the required pace; review planned migrations and route "
+               "eligible Azure Marketplace purchases through the Azure portal",
+    "shortfall": "Projected to miss the commitment; Microsoft applies a shortfall charge for the "
+                 "remaining balance at the end date - engage the Microsoft account team now",
+    "not_started": "Commitment has not started yet",
+    "canceled": "Commitment was canceled; new spend no longer decrements it",
+    "unknown": "Not enough data to forecast; recheck after the next invoice",
+}
+
+
+def _event_lot_matches(event_props, lot_id, lot_name):
+    ref = _norm_id(event_props.get("lotId"))
+    if not ref:
+        return False
+    return ref == lot_id or (bool(lot_name) and ref.rsplit("/", 1)[-1] == lot_name)
+
+
+def _month_index(day):
+    return day.year * 12 + day.month - 1
+
+
+def _iso(day):
+    return day.isoformat() if day else None
+
+
+def _macc_lot(item, events, as_of, at_risk_pct):
+    props = _props(item)
+    lot_id = _norm_id(item.get("id"))
+    lot_name = _text(item.get("name")).casefold()
+    original = props.get("originalAmount")
+    closed = props.get("closedBalance")
+    used = props.get("usedAmount")
+    currency = (_currency(original) or _currency(closed) or _currency(used)
+                or _text(props.get("billingCurrency") or props.get("creditCurrency")).upper()
+                or None)
+    commitment = _num(original)
+    remaining = _num(closed)
+    used_value = _num(used)
+    if used_value is not None:
+        consumed, consumed_source = used_value, "usedAmount"
+    elif commitment is not None and remaining is not None:
+        consumed, consumed_source = commitment - remaining, "originalAmount-closedBalance"
+    else:
+        consumed, consumed_source = None, None
+    if remaining is None and commitment is not None and consumed is not None:
+        remaining = commitment - consumed
+    start = _parse_date(props.get("startDate"))
+    end = _parse_date(props.get("expirationDate"))
+    lot_status = _text(props.get("status")) or "None"
+
+    lot_events = []
+    for event in events or []:
+        ev = _props(event)
+        if not _event_lot_matches(ev, lot_id, lot_name):
+            continue
+        if _text(ev.get("eventType")) and _text(ev.get("eventType")).casefold() != "settledcharges":
+            continue
+        when = _parse_date(ev.get("transactionDate"))
+        charge = _num(ev.get("charges"))
+        if when is not None and charge is not None and when <= as_of:
+            lot_events.append((when, abs(charge)))
+    balance_as_of, balance_source = as_of, "as_of"
+    trailing = None
+    if lot_events:
+        balance_as_of = max(d for d, _ in lot_events)
+        balance_source = "latest_event"
+        last_month = _month_index(balance_as_of)
+        first_month = last_month - 2
+        if start is not None and _month_index(start) <= first_month:
+            total = sum(v for d, v in lot_events if first_month <= _month_index(d) <= last_month)
+            trailing = round(total / 3.0, 2)
+
+    term_days = (end - start).days if start and end else None
+    elapsed_days = days_remaining = None
+    lifetime = None
+    if start and end:
+        elapsed_days = max(0, min((balance_as_of - start).days, term_days))
+        days_remaining = max(0, (end - balance_as_of).days)
+        if consumed is not None and elapsed_days >= _MACC_MIN_HISTORY_DAYS:
+            lifetime = round(consumed / (elapsed_days / DAYS_PER_MONTH), 2)
+    if trailing is not None:
+        run_rate, basis = trailing, "trailing_3_invoice_months"
+    elif lifetime is not None:
+        run_rate, basis = lifetime, "lifetime_average"
+    else:
+        run_rate, basis = None, None
+
+    months_remaining = days_remaining / DAYS_PER_MONTH if days_remaining is not None else None
+    projected = shortfall = overage = required = pace = None
+    if remaining is not None and run_rate is not None and months_remaining is not None:
+        future = run_rate * months_remaining
+        gap = remaining - future
+        shortfall = round(max(0.0, gap), 2)
+        overage = round(max(0.0, -gap), 2)
+        if consumed is not None:
+            projected = round(consumed + future, 2)
+    if remaining is not None and months_remaining:
+        required = round(max(0.0, remaining) / months_remaining, 2)
+        if run_rate is not None and required > 0:
+            pace = round(100.0 * run_rate / required, 1)
+
+    status_key = lot_status.casefold()
+    if status_key == "complete" or (remaining is not None and remaining <= 0
+                                     and status_key != "canceled"):
+        status = "met"
+    elif status_key == "canceled":
+        status = "canceled"
+    elif status_key == "expired":
+        status = "shortfall" if remaining is not None and remaining > 0 else "unknown"
+    elif status_key != "active":
+        status = "unknown"
+    elif start is not None and as_of < start:
+        status = "not_started"
+    elif remaining is None or end is None:
+        status = "unknown"
+    elif days_remaining == 0:
+        status = "shortfall"
+    elif pace is None:
+        status = "unknown"
+    elif pace >= 100.0:
+        status = "on_track"
+    elif pace >= at_risk_pct:
+        status = "at_risk"
+    else:
+        status = "shortfall"
+
+    def _r(value):
+        return round(value, 2) if value is not None else None
+
+    return {
+        "id": _text(item.get("id")),
+        "name": _text(item.get("name")),
+        "lot_status": lot_status,
+        "organization_type": _text(props.get("organizationType") or props.get("OrganizationType"))
+        or None,
+        "currency": currency,
+        "commitment_amount": _r(commitment),
+        "consumed_to_date": _r(consumed),
+        "consumed_source": consumed_source,
+        "remaining_balance": _r(remaining),
+        "consumed_pct": round(100.0 * consumed / commitment, 1)
+        if consumed is not None and commitment else None,
+        "is_estimated_balance": bool(props.get("isEstimatedBalance")),
+        "purchased_date": _iso(_parse_date(props.get("purchasedDate"))),
+        "start_date": _iso(start),
+        "end_date": _iso(end),
+        "balance_as_of": balance_as_of.isoformat(),
+        "balance_as_of_source": balance_source,
+        "term_days": term_days,
+        "elapsed_days": elapsed_days,
+        "days_remaining": days_remaining,
+        "time_elapsed_pct": round(100.0 * elapsed_days / term_days, 1)
+        if term_days and elapsed_days is not None else None,
+        "lifetime_monthly_burn": lifetime,
+        "trailing_monthly_burn": trailing,
+        "run_rate_monthly": run_rate,
+        "forecast_basis": basis,
+        "projected_consumption_at_end": projected,
+        "projected_shortfall": shortfall,
+        "projected_overage": overage,
+        "required_monthly_burn": required,
+        "pace_pct": pace,
+        "status": status,
+        "action": _MACC_ACTIONS[status],
+    }
+
+
+def analyze_macc(lots=None, events=None, *, as_of=None, unavailable=None, at_risk_pace_pct=90.0):
+    """MACC burn-down from read-only Consumption API responses (no network).
+
+    lots         `value` items from GET /providers/Microsoft.Billing/billingAccounts/{id}/
+                 providers/Microsoft.Consumption/lots?$filter=source eq 'ConsumptionCommitment'.
+                 Non-ConsumptionCommitment lots (credits) are ignored.
+    events       optional `value` items from .../Microsoft.Consumption/events?$filter=lotsource eq
+                 'ConsumptionCommitment' covering at least the last 4 months; enables the
+                 trailing 3-invoice-month burn and dates the balance to the latest invoice.
+    unavailable  reason string (or True) when the lots GET returned 403/failed or no billing
+                 account is readable; returns status "not_available", never "none".
+    at_risk_pace_pct  run rate at or above this % of the required monthly burn is "at_risk";
+                 below it "shortfall"; at or above 100% "on_track".
+    """
+
+    today = as_of or date.today()
+    base = {"evaluated": True, "eligibility_note": _MACC_ELIGIBILITY_NOTE}
+    if unavailable or lots is None:
+        reason = unavailable if isinstance(unavailable, str) and unavailable.strip() else (
+            "billing account not readable" if unavailable else "lots not supplied")
+        return dict(base, available=False, unavailable_reason=reason, status="not_available",
+                    lots=[], ignored_lot_count=0, summary=None, warnings=[
+                        f"MACC burn-down not available ({reason}) - requires {_MACC_ACCESS}. "
+                        "The commitment was not evaluated; this is not the same as 'no MACC'."])
+
+    warnings = []
+    macc_lots = []
+    ignored = 0
+    for item in lots:
+        props = _props(item)
+        if _text(props.get("source")).casefold() != _MACC_SOURCE:
+            ignored += 1
+            continue
+        macc_lots.append(_macc_lot(item, events, today, at_risk_pace_pct))
+    macc_lots.sort(key=lambda r: (-_MACC_SEVERITY[r["status"]], r["end_date"] or "9999",
+                                  r["name"].casefold()))
+    if not macc_lots:
+        return dict(base, available=True, unavailable_reason=None, status="none", lots=[],
+                    ignored_lot_count=ignored, summary=None, warnings=[])
+
+    if any(r["is_estimated_balance"] for r in macc_lots):
+        warnings.append("Some MACC balances are estimates (isEstimatedBalance) and may change")
+    if any(r["commitment_amount"] is None for r in macc_lots):
+        warnings.append("Commitment amount missing for some MACC lots (e.g. a Contributor "
+                        "organization in a multi-entity MACC); forecast uses the remaining balance")
+    if any(r["balance_as_of_source"] == "as_of" and r["status"] not in {"met", "canceled"}
+           for r in macc_lots):
+        warnings.append("No MACC events supplied: the balance reflects the last invoice, so the "
+                        "lifetime-average burn is conservative by up to one invoice cycle")
+    if any(r["status"] in {"shortfall", "at_risk"} for r in macc_lots):
+        warnings.append("MACC milestones (if any) are not exposed by the lots API; check the "
+                        "Azure portal MACC blade for milestone due dates and amounts")
+
+    active = [r for r in macc_lots if r["status"] not in {"met", "canceled"}
+              and r["lot_status"].casefold() in {"active"}]
+    focus = active or [max(macc_lots, key=lambda r: (r["end_date"] or "", r["name"]))]
+    status = max((r["status"] for r in focus), key=lambda s: _MACC_SEVERITY[s])
+    currencies = sorted({r["currency"] or "UNKNOWN" for r in focus})
+
+    def _sum(field):
+        values = [r[field] for r in focus]
+        if len(currencies) != 1 or any(v is None for v in values):
+            return None
+        return round(sum(values), 2)
+
+    if len(currencies) > 1:
+        warnings.append("Active MACC lots span multiple currencies; summary amounts are omitted")
+    ends = [r["end_date"] for r in focus if r["end_date"]]
+    summary = {
+        "status": status,
+        "lot_count": len(macc_lots),
+        "active_lot_count": len(active),
+        "currency": currencies[0] if len(currencies) == 1 and currencies[0] != "UNKNOWN" else None,
+        "commitment_amount": _sum("commitment_amount"),
+        "consumed_to_date": _sum("consumed_to_date"),
+        "remaining_balance": _sum("remaining_balance"),
+        "run_rate_monthly": _sum("run_rate_monthly"),
+        "required_monthly_burn": _sum("required_monthly_burn"),
+        "projected_shortfall": _sum("projected_shortfall"),
+        "projected_overage": _sum("projected_overage"),
+        "nearest_end_date": min(ends) if ends else None,
+    }
+    return dict(base, available=True, unavailable_reason=None, status=status, lots=macc_lots,
+                ignored_lot_count=ignored, summary=summary, warnings=warnings)
+
+
 def analyze_commitments(*, reservations=None, savings_plans=None,
                         reservation_recommendations=None, benefit_recommendations=None,
                         usage_rows=None, vms=None, sql_vms=None, costs=None,
                         managed_scopes=None, currency=None, as_of=None,
                         low_utilization_pct=80.0, expiry_window_days=60,
-                        min_monthly_savings=10.0, inventory_unavailable=None):
+                        min_monthly_savings=10.0, inventory_unavailable=None,
+                        macc_lots=None, macc_events=None, macc_unavailable=None,
+                        macc_at_risk_pace_pct=90.0):
     """Build the rate-optimization view from raw, read-only API responses.
 
     reservations                 `value` items from GET /providers/Microsoft.Capacity/reservations
@@ -346,6 +626,9 @@ def analyze_commitments(*, reservations=None, savings_plans=None,
     inventory_unavailable        kinds whose inventory GET failed (403/error), e.g.
                                  ["reservation", "savings_plan"]; reported as a coverage gap,
                                  never as "no commitments"
+    macc_lots / macc_events      billing-account Consumption lots / events (see analyze_macc);
+                                 omit both and macc_unavailable to skip MACC (result["macc"] None)
+    macc_unavailable             reason (or True) when the billing-account lots GET was 403/failed
     """
 
     today = as_of or date.today()
@@ -450,6 +733,12 @@ def analyze_commitments(*, reservations=None, savings_plans=None,
         warnings.append("Azure Hybrid Benefit requires eligible licenses with Software Assurance "
                         "or qualifying subscriptions; verify entitlement before enabling")
 
+    macc = None
+    if macc_lots is not None or macc_unavailable:
+        macc = analyze_macc(macc_lots, macc_events, as_of=today, unavailable=macc_unavailable,
+                            at_risk_pace_pct=macc_at_risk_pace_pct)
+        warnings.extend(macc["warnings"])
+
     if currencies and len(currencies) == 1:
         out_currency = currencies[0]
     else:
@@ -468,6 +757,7 @@ def analyze_commitments(*, reservations=None, savings_plans=None,
             "coverage_pct": coverage["coverage_pct"] if coverage else None,
             "unused_commitment_cost": coverage["unused_commitment_cost"] if coverage else None,
             "hybrid_benefit_candidates": len(hub),
+            "macc_status": macc["status"] if macc else None,
         },
         "totals_by_currency": {k: {f: round(v, 2) for f, v in fam.items()}
                                for k, fam in sorted(totals.items())},
@@ -477,5 +767,6 @@ def analyze_commitments(*, reservations=None, savings_plans=None,
         "purchases": purchases,
         "coverage": coverage,
         "hybrid_benefit": hub,
+        "macc": macc,
         "warnings": warnings,
     }

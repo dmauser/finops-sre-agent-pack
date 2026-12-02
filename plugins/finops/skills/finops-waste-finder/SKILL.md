@@ -1,6 +1,6 @@
 ---
 name: finops-waste-finder
-description: Find orphaned, idle, and stale Azure resources that keep billing after their workload is gone, read-only. Covers unassociated public IPs, NAT gateways with no subnets, dead private endpoints, Standard load balancers and application gateways with empty backends, VPN/ExpressRoute gateways with no connections, old snapshots, detached NICs, and Log Analytics workspaces that need a commitment tier or retention review. Ranks findings by monthly cost using the bundled waste.py with the runtime's sandbox Python tool. Complements finops-rightsizing-advisor (no overlap). Use for "what are we paying for that nobody uses", cleanup sweeps, and post-migration/decommission hygiene.
+description: Find orphaned, idle, and stale Azure resources that keep billing after their workload is gone, read-only. Covers unassociated public IPs, NAT gateways with no subnets, dead private endpoints, Standard load balancers and application gateways with empty backends, VPN/ExpressRoute gateways with no connections, old snapshots, detached NICs, Log Analytics workspaces that need a commitment tier or retention review, and storage accounts that need an access-tier, lifecycle-policy, redundancy, or noncurrent-data review. Ranks findings by monthly cost using the bundled waste.py with the runtime's sandbox Python tool. Complements finops-rightsizing-advisor (no overlap). Use for "what are we paying for that nobody uses", cleanup sweeps, and post-migration/decommission hygiene.
 ---
 
 ## When to use this skill
@@ -45,7 +45,7 @@ excluded resources, unattributed cost rows, and any scope/API coverage gaps.
 ```bash
 az graph query \
   --subscriptions <EFFECTIVE_SUBSCRIPTION_ID> \
-  -q "Resources | where type in~ ('microsoft.network/publicipaddresses','microsoft.network/natgateways','microsoft.network/privateendpoints','microsoft.network/loadbalancers','microsoft.network/applicationgateways','microsoft.network/virtualnetworkgateways','microsoft.network/connections','microsoft.compute/snapshots','microsoft.network/networkinterfaces','microsoft.operationalinsights/workspaces') | project id, type, location, resourceGroup, sku, properties, tags" \
+  -q "Resources | where type in~ ('microsoft.network/publicipaddresses','microsoft.network/natgateways','microsoft.network/privateendpoints','microsoft.network/loadbalancers','microsoft.network/applicationgateways','microsoft.network/virtualnetworkgateways','microsoft.network/connections','microsoft.compute/snapshots','microsoft.network/networkinterfaces','microsoft.operationalinsights/workspaces','microsoft.storage/storageaccounts') | project id, type, kind, location, resourceGroup, sku, properties, tags" \
   --first 1000 \
   -o json
 ```
@@ -72,6 +72,39 @@ For Log Analytics workspaces, use `ingestion = ingestion_gb_per_day(included_row
 it sums `quantity` of rows whose `meterCategory` is `Log Analytics` and whose unit is GB (retention
 `GB/Month` excluded), per workspace id, divided by the window length.
 
+### Step 2b — Storage access-tier and lifecycle inputs (optional, read-only)
+
+FinOps Framework *Usage Optimization*: match blob data to the cheapest tier its access pattern
+allows. For each in-scope storage account (`kind` StorageV2/BlobStorage/BlockBlobStorage), read
+the Blob service metrics over a 30-day window on `<accountId>/blobServices/default`:
+
+```bash
+az monitor metrics list --resource <ACCOUNT_ID>/blobServices/default --metric BlobCapacity \
+  --aggregation Average --interval P1D --filter "Tier eq '*'" --start-time <T-30d> --end-time <now> -o json
+az monitor metrics list --resource <ACCOUNT_ID>/blobServices/default \
+  --metric Egress Ingress Transactions --aggregation Total --interval P1D \
+  --start-time <T-30d> --end-time <now> -o json
+az storage account management-policy show --account-name <NAME> --resource-group <RG> -o json
+az storage account blob-service-properties show --account-name <NAME> --resource-group <RG> -o json
+```
+
+Build `storage_metrics[accountId]` from those already-fetched results (no write calls):
+
+| Key | Source |
+| --- | --- |
+| `blobCapacityByTierBytes` | latest daily `BlobCapacity` average per `Tier` dimension value (`Hot`, `Cool`, `Cold`, `Archive`) |
+| `egressBytes`, `ingressBytes`, `transactions`, `windowDays` | sum of daily totals over the window and its length in days |
+| `managementPolicy` | the `management-policy show` JSON; set `None` when it returns not found. Omit the key if it was not queried (the lifecycle rule then does not run) |
+| `lastAccessTimeTracking`, `deleteRetentionDays`, `versioningEnabled` | `lastAccessTimeTrackingPolicy.enable`, `deleteRetentionPolicy.days`, `isVersioningEnabled` |
+| `noncurrentBytes`, `totalBlobBytes` | optional, from blob inventory or Storage Discovery (soft-deleted + previous versions + snapshots vs total) |
+| `prices` | optional per-account override of `storage_prices` |
+
+`storage_prices = {"capacityPerGBMonth": {"Hot": .., "Cool": .., "Cold": .., "Archive": ..},
+"readPerGB": {"Cool": .., "Cold": .., "Archive": ..}}` in the report currency for the account's
+region and redundancy, taken from the customer's price sheet or published Azure pricing. Never
+guess prices: without them the finding is still listed but savings are `None` (unknown). `Egress`
+includes non-billable in-Azure reads, so it is a conservative read-volume proxy.
+
 ### Step 3 — Classify (bundled waste.py, in-sandbox)
 
 ```
@@ -87,6 +120,8 @@ result = find_waste(
     managed_scopes=effective_scopes,
     currency=prepared["currency"],
     connections_queried=True,                # Step 1 query includes microsoft.network/connections
+    storage_metrics=storage_metrics,         # Step 2b, optional
+    storage_prices=storage_prices,           # Step 2b, optional; never defaulted
 )
 ```
 
@@ -101,15 +136,29 @@ skips the gateway rule.
 | `stale` | Snapshot older than `snapshot_age_days` (90) | Full monthly cost |
 | `hygiene` | NIC attached to nothing | None (IP/clutter only) |
 | `review` | Log Analytics `PerGB2018` at ≥100 GB/day (commitment tier candidate) or interactive retention > 90 days | Not estimated |
+| `review` (`storage.category=storage-tiering`) | Standard GPv2/Blob account, ≥100 GiB Hot, monthly egress ≤10% of Hot capacity (and ≤1,000 transactions/GiB-month) → Cool; ≤2% → Cold; ≤0.1% on LRS/GRS/RA-GRS → Archive. High ingress (>10%/month rewrite) caps at Cool. Premium and smart-tier accounts skipped | `storage.netMonthlySavings` = Hot−target capacity delta − target read cost, only when both prices are given; dropped if ≤ 0 |
+| `review` (`storage-lifecycle`) | `managementPolicy` queried and has no enabled rule, or last-access-time tracking off | Not estimated |
+| `review` (`storage-redundancy`) | GRS/RA-GRS/GZRS/RA-GZRS with a non-production `environment`/`env`/`stage` tag; production or untagged accounts are never flagged | Not estimated (reliability trade-off) |
+| `review` (`storage-retention`) | Soft-deleted/previous-version/snapshot data ≥25% of blob capacity and ≥100 GiB | Not estimated |
 
 Findings are sorted by estimated monthly savings; unknown cost sorts last and is counted in
 `headline.unknown_cost_count`.
+
+Storage findings carry a `storage` object (`category` plus category fields such as
+`recommendedTier`, `minRetentionDays`, `capacitySavings`, `retrievalCost`, `netMonthlySavings`).
+Tiering estimates are summed separately in `headline.storage_tiering_monthly_savings` (unknowns in
+`storage_tiering_unknown_count`) and are never added to `potential_monthly_savings`. Tier minimum
+retention (GPv2): Cool 30, Cold 90, Archive 180 days; earlier delete, overwrite, or re-tier is
+charged prorated. Archive is offline (rehydration takes hours and costs extra) and is not
+supported on ZRS/GZRS/RA-GZRS. On zone-redundant GPv2 accounts, smart tier automates
+Hot/Cool/Cold with no early-deletion or rehydration charges.
 
 ### Step 4 — Report
 
 Lead with `headline.potential_monthly_savings` (orphan + idle + stale only) and the count by kind.
 Show a table: resource, type, kind, reason, monthly cost, estimated savings, recommended action,
-evidence. Put `hygiene` and `review` rows in their own sections without savings claims. Before any
+evidence. Report storage reviews in their own section with recommended tier, minimum retention,
+and the separately labelled `storage_tiering_monthly_savings` estimate. Put `hygiene` and `review` rows in their own sections without savings claims. Before any
 deletion is acted on, the owner must confirm the resource is not a DR standby, a reserved static
 IP, or a retention-policy snapshot — say so. Report excluded resources and any warnings.
 
@@ -135,3 +184,9 @@ After reporting, refresh the shared Live Report `FinOps: Waste Cleanup` so the r
   guidance". Source:
   https://learn.microsoft.com/en-us/cloud-computing/finops/framework/optimize/workloads.
   Last reviewed: 2026-10-23.
+- Storage tiering and lifecycle sources (last reviewed 2026-12-02):
+  https://learn.microsoft.com/azure/storage/blobs/access-tiers-overview,
+  https://learn.microsoft.com/azure/storage/blobs/access-tiers-smart,
+  https://learn.microsoft.com/azure/storage/blobs/lifecycle-management-overview,
+  https://learn.microsoft.com/azure/storage/blobs/lifecycle-management-policy-structure,
+  https://learn.microsoft.com/azure/storage/blobs/monitor-blob-storage-reference.

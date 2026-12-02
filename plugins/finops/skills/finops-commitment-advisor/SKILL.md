@@ -1,6 +1,6 @@
 ---
 name: finops-commitment-advisor
-description: Rate optimization for Azure, read-only. Inventories existing reservations and savings plans (utilization, expiry, auto-renew), flags underutilized and expiring commitments, normalizes reservation and savings plan purchase recommendations to estimated monthly savings (as alternatives, never summed), measures commitment coverage from amortized cost, and lists Azure Hybrid Benefit candidates, using the bundled commit.py with the runtime's sandbox Python tool. Use for "should we buy reservations or a savings plan", "are our reservations being used", "what expires soon", and quarterly rate-optimization reviews.
+description: Rate optimization for Azure, read-only. Inventories existing reservations and savings plans (utilization, expiry, auto-renew), flags underutilized and expiring commitments, normalizes reservation and savings plan purchase recommendations to estimated monthly savings (as alternatives, never summed), measures commitment coverage from amortized cost, lists Azure Hybrid Benefit candidates, and tracks Microsoft Azure Consumption Commitment (MACC) burn-down when the billing account is readable, using the bundled commit.py with the runtime's sandbox Python tool. Use for "should we buy reservations or a savings plan", "are our reservations being used", "what expires soon", and quarterly rate-optimization reviews.
 ---
 
 ## When to use this skill
@@ -13,6 +13,7 @@ optimization (using less, which `finops-rightsizing-advisor` and `finops-waste-f
 - "Which commitments expire soon without auto-renew?"
 - "What share of our compute runs on commitment vs. pay-as-you-go?"
 - "Where are we paying for Windows / SQL Server licenses we may already own?"
+- "Are we on track to burn down our MACC / Azure consumption commitment?"
 
 It recommends only. It never purchases, exchanges, renews, or changes a license setting; every
 step is a read-only GET and a human approves any action.
@@ -31,6 +32,10 @@ open rightsizing or waste findings exist for the same resources.
   or Reader on the savings plan order) to list savings plans. Subscription RBAC does **not** grant
   these. Without them the inventory calls return empty/403; report that as a coverage gap instead
   of "no commitments" (see Step 1).
+- **MACC (optional)**: billing-account **Owner, Contributor or Reader** (direct Microsoft Customer
+  Agreement) or **Enterprise Administrator** (direct Enterprise Agreement). Subscription-scoped
+  agents normally lack this; MACC is then reported as `not_available`, never as "no MACC"
+  (see Step 1b).
 - Read-only `az` (`RunAzCliReadCommands`) and sandbox Python: use `ExecutePythonCode` when
   available, otherwise `RunInTerminal` with `python3`. No POST/write APIs are used.
 
@@ -82,6 +87,36 @@ az role assignment create --assignee-object-id <AGENT_MI_OBJECT_ID> --assignee-p
 ```
 
 (`install-api.sh` does this when run with `GRANT_COMMITMENT_READERS=1 MI_OBJECT_ID=<id>`.)
+
+### Step 1b — MACC burn-down (optional, billing-account read)
+
+FinOps Framework **Rate Optimization** (contract commitment tracking; FOCUS 1.3 models these as
+the Contract Commitment dataset). A MACC is a billing-account object, so it is outside any
+subscription boundary: report it once, as billing context, and never attribute it to a scope.
+
+```bash
+# 1. Billing accounts the identity can read (empty or 403 => MACC not available)
+az rest --method get \
+  --url "https://management.azure.com/providers/Microsoft.Billing/billingAccounts?api-version=2020-05-01" -o json
+
+# 2. MACC lots for each readable MCA/EA billing account (use the account `name`)
+az rest --method get \
+  --url "https://management.azure.com/providers/Microsoft.Billing/billingAccounts/<BILLING_ACCOUNT_NAME>/providers/Microsoft.Consumption/lots?api-version=2024-08-01&%24filter=source%20eq%20%27ConsumptionCommitment%27" -o json
+
+# 3. MACC decrement events (invoices) for at least the last 4 months
+az rest --method get \
+  --url "https://management.azure.com/providers/Microsoft.Billing/billingAccounts/<BILLING_ACCOUNT_NAME>/providers/Microsoft.Consumption/events?api-version=2021-05-01&startDate=<YYYY-MM-DD>&endDate=<YYYY-MM-DD>&%24filter=lotsource%20eq%20%27ConsumptionCommitment%27" -o json
+```
+
+Follow every `nextLink`. For lots use `api-version=2024-08-01` or later: it returns `usedAmount`,
+`isEstimatedBalance` and `organizationType`; `2021-05-01` (the version in the Learn how-to) also
+works but omits `usedAmount`. The events call is copied from the Learn how-to (`startDate` /
+`endDate` are documented there, not in the newer reference). Pass the lots as `macc_lots` and the
+events as `macc_events`. If
+step 1 lists no readable billing account, or step 2 returns 401/403/404 or fails after one retry,
+pass `macc_unavailable="<reason>"` instead and continue — scheduled runs must not fail or claim
+"no MACC" for this. Never invent a commitment amount, balance, or end date. An empty `value` from
+a successful lots call is the only case reported as "no MACC" (`status: "none"`).
 
 ### Step 2 — Pull purchase recommendations
 
@@ -156,6 +191,9 @@ result = analyze_commitments(
     vms=vms, sql_vms=sql_vms, costs=costs,     # Step 4 (+ per-resource monthly cost)
     managed_scopes=effective_scopes,
     inventory_unavailable=inventory_unavailable,  # Step 1 kinds that returned 403/error
+    macc_lots=macc_lots,                       # Step 1b lots `value` (omit to skip MACC)
+    macc_events=macc_events,                   # Step 1b events `value` (optional)
+    macc_unavailable=macc_unavailable,         # Step 1b reason when not readable, else None
 )
 ```
 
@@ -172,6 +210,15 @@ result = analyze_commitments(
 - `expiring` lists commitments within `expiry_window_days` (60) with auto-renew off.
 - `coverage` reports covered vs. on-demand amortized cost by meter category and the
   `UnusedReservation` / `UnusedSavingsPlan` charges (money already wasted).
+- `macc` (None when Step 1b was skipped) keeps only `source = ConsumptionCommitment` lots.
+  Consumed-to-date is `usedAmount`, else `originalAmount - closedBalance`. `closedBalance` is as of
+  the last invoice, so the balance is dated to the latest event. The run rate is the trailing
+  3-invoice-month average of event decrements, else the lifetime average (≥28 days of history).
+  `required_monthly_burn` = remaining ÷ months left; `pace_pct` = run rate ÷ required burn.
+  Status: `met` (Complete or balance ≤ 0), `on_track` (pace ≥ 100%), `at_risk`
+  (≥ `macc_at_risk_pace_pct`, default 90), `shortfall` (below that, end date reached with a
+  balance, or Expired with a balance), plus `not_started`, `canceled`, `unknown`. Overall
+  `headline.macc_status` is the worst active lot; `not_available` and `none` are distinct.
 
 ### Step 6 — Report
 
@@ -184,6 +231,12 @@ and its estimated monthly savings, and counts of underutilized / expiring commit
 3. **Buy** — purchase recommendations, best term first, with `alternatives`, look-back period, and
    a note that recommendations assume the look-back usage continues.
 4. **Licenses** — Hybrid Benefit candidates; entitlement must be verified.
+5. **MACC burn-down** (when evaluated) — status, commitment, consumed and remaining, end date,
+   run rate vs. required monthly burn, and projected shortfall or overage. Include
+   `macc.eligibility_note`: only MACC-eligible spend counts (Azure services and "Azure benefit
+   eligible" Marketplace offers bought through the Azure portal); credit- or prepayment-covered
+   usage does not. MACC is billing-account context, not attributable to the managed scope. When
+   `not_available`, state the missing billing role in one line and move on.
 
 State that reservation and savings plan options are alternatives, that shared commitments are
 reported for context only, and any excluded commitments or inventory permission gaps. Recommend
@@ -237,5 +290,9 @@ exchanges, refunds or renews.
 
 Sources: https://learn.microsoft.com/en-us/cloud-computing/finops/framework/optimize/rates ·
 https://learn.microsoft.com/en-us/azure/cost-management-billing/savings-plan/savings-plan-compute-overview ·
-https://learn.microsoft.com/en-us/azure/cost-management-billing/reservations/save-compute-costs-reservations
-Last reviewed: 2026-10-23
+https://learn.microsoft.com/en-us/azure/cost-management-billing/reservations/save-compute-costs-reservations ·
+https://learn.microsoft.com/en-us/azure/cost-management-billing/benefits/macc/track-consumption-commitment ·
+https://learn.microsoft.com/en-us/rest/api/consumption/lots/list-by-billing-account ·
+https://learn.microsoft.com/en-us/marketplace/azure-consumption-commitment-benefit ·
+https://focus.finops.org/docs/specification/v1-3/features/contract-commitments/
+Last reviewed: 2026-12-02

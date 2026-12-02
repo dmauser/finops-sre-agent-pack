@@ -1,6 +1,6 @@
 # Onboarding the FinOps SRE Agent
 
-Two supported paths produce the same result: an Azure SRE Agent with the fifteen FinOps skills
+Two supported paths produce the same result: an Azure SRE Agent with the sixteen FinOps skills
 (plugin), the read-only `finops-investigator` subagent, a scheduled task that keeps a Live Report
 fresh, and read-only cost RBAC.
 
@@ -26,7 +26,7 @@ against it: the script detects the existing agent and adds only what is missing.
 | Agent identity RBAC (subscription) | Reader, Monitoring Reader, Log Analytics Reader, **Cost Management Reader** |
 | Agent identity RBAC (agent resource) | Reader, so every run can read the managed scope |
 | Your RBAC | **SRE Agent Administrator** on the agent (data-plane access) |
-| Plugin `finops` | Installed from `https://github.com/dmauser/finops-sre-agent-pack`, path `plugins/finops`, **auto-update on**, 15 skills |
+| Plugin `finops` | Installed from `https://github.com/dmauser/finops-sre-agent-pack`, path `plugins/finops`, **auto-update on**, 16 skills |
 | Subagent `finops-investigator` | Instructions, exactly five read-only tools, the FinOps skills plus `live_report_authoring` |
 | Scheduled task | `FinOps: Cost Optimization (Live Report, Weekly)`, Mondays 17:00 UTC, **Autonomous**, response agent `finops-investigator` |
 | Live Report | `FinOps: Cost Optimization` in Operations Hub. Created on the task's first run and refreshed on every run after that |
@@ -122,7 +122,7 @@ the scores, thresholds, and terms in each report, see [How to read the FinOps re
 Task ids: `cost-anomaly`, `cost-overview-report`, `rightsizing-savings-report`,
 `budget-status-report`, `cost-optimization-report`, `ai-spend-report`,
 `sre-agent-spend-report`, `cost-vs-reliability-report`, `cost-allocation-report`,
-`waste-finder-report`, `commitment-report`, `monthly-finops-review`.
+`waste-finder-report`, `commitment-report`, `monthly-finops-review`, `executive-value-report`.
 
 ```bash
 # Everything, non-interactive, in another region
@@ -180,7 +180,7 @@ In sre.azure.com, go to **Builder → Plugins → Install from URL**:
 | Authentication | Host default for the public repo, or a PAT for a private fork |
 | Auto-update | **On**, so skills follow `main` |
 
-Wait for the success message, which reports 15 skills.
+Wait for the success message, which reports 16 skills.
 
 > A plugin carries **only skills**. It does not create the subagent or the scheduled task, so
 > continue with steps 4 and 5.

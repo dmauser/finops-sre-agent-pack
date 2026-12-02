@@ -191,6 +191,77 @@ summary and, when `summarize_credits` found any, a separate credits/refunds line
 **report only when `detect_anomalies` returns a non-empty list**; otherwise emit a short "no
 anomalies" line.
 
+### Step 4b — Track the anomaly lifecycle
+
+The FinOps Framework *Anomaly management* capability runs detection → notification → analysis
+(root cause) → resolution. Detection is one day at a time; the bundled `lifecycle.py` joins it with
+the records from earlier runs so an anomaly keeps one id until it is resolved. It is pure and
+read-only: it does no Azure calls and no I/O.
+
+```
+read_skill_file(skill_name="finops-cost-anomaly-detection", file_path="lifecycle.py")
+```
+
+```python
+from lifecycle import track_lifecycle
+lc = track_lifecycle(anomalies, prior_records, scope=<effective scope id>,
+                     today=<analyzed date>, now=datetime.now(timezone.utc))
+# lc = {"date", "scope", "records", "anomalies", "summary"}
+```
+
+- **State lives in agent memory, not Azure.** Load `prior_records` from the agent's memory, for
+  example a knowledge file `memories/synthesizedKnowledge/finops-anomaly-lifecycle.json`, and
+  after the run save `lc["records"]` back to the same place. Pass all records; records from other
+  scopes pass through unchanged. Run it once per effective scope, feeding each run's `records`
+  into the next. If no prior records exist, pass `[]` and say that the lifecycle history starts
+  with this run (every anomaly is `new`). Never invent timestamps.
+- **Identity.** A signal is `scope | dimension | value | direction` (case-insensitive). Direction
+  is used instead of `kind` because `new_spend` becomes `spike` once it has history. The episode
+  id is `anom-` + 12 hex characters of SHA-256 over the signal plus `started_on`, which is the
+  detection date, or 2 days earlier when `sustained`. `lc["anomalies"]` is the detection list with
+  `anomaly_id` and `lifecycle_status` added; pass it to the report instead of the raw list.
+- **Status:**
+
+  | Status | Meaning | `next_action` |
+  |--------|---------|---------------|
+  | `new` | First detection of this signal | `notify` |
+  | `recurring` | Fires again within 30 days (`recurrence_window_days`) of a resolution; new id with `recurrence_of` | `notify` |
+  | `open` | Seen before, nobody has acknowledged it | `acknowledge`, or `escalate` after `ack_sla_hours` (24) |
+  | `acknowledged` | `acknowledged_at` is set | `find_root_cause` |
+  | `root_caused` | `root_cause` or `root_caused_at` is set | `resolve` |
+  | `resolved` | `resolved_at` set by a person (`resolution: "manual"`), or not detected for `clear_after_days` (3) days (`resolution: "cleared"`, `resolved_at` = the day after it was last seen) | `close_incident` / `confirm_resolution` in the run that cleared it |
+
+  Re-running the same analyzed day is idempotent: `days_detected` and `cumulative_impact_usd`
+  only advance on a later day.
+- **Per-record fields:** `id, scope, dimension, value, direction, kind, status, active` (detected
+  this run)`, started_on, first_seen, last_seen, detected_at, acknowledged_at, root_cause,
+  root_caused_at, resolved_at, resolution, incident_id, thread_id, recurrence_of,
+  recurrence_count, days_detected, current_usd, latest_impact_usd, peak_impact_usd,
+  cumulative_impact_usd, age_days, days_since_last_seen, time_to_detect_hours,
+  time_to_acknowledge_hours, time_to_root_cause_hours, time_to_resolve_hours, resolved_this_run,
+  next_action`. Durations are measured from `detected_at` (detect: from `started_on` 00:00 UTC).
+- **`summary` KPIs:** `status_counts`, `active_count`, `unresolved_count`,
+  `unresolved_increase_count`, `unresolved_impact_usd`, `new_this_run`, `resolved_this_run`,
+  `cleared_count`, `recurring_count`, `oldest_unresolved_age_days`, `mean_time_to_detect_hours`,
+  `mean_time_to_acknowledge_hours`, `mean_time_to_resolve_hours` (manual resolutions only),
+  `pct_acknowledged`, `pct_with_root_cause`. `unresolved_impact_usd` counts only increases and,
+  like `finops-kpi-scorecard`'s `anomaly_impact_pct`, sums within each dimension and keeps the
+  largest, because the same spike is reported on the meter, resource group, and resource. Counts
+  are per record, so one spike can count once per dimension.
+- **Linking to SRE Agent incidents and threads.** Record the link on the record; the skill never
+  creates or changes Azure resources:
+  - when the anomaly arrived as an incident (a Cost Management anomaly alert routed through an
+    action group and an incident response plan), set `incident_id` to that incident;
+  - otherwise set `thread_id` to the scheduled-task or chat thread that reported it, and reuse that
+    thread for follow-ups instead of opening a new one;
+  - when a person acknowledges it in the thread or incident, set `acknowledged_at`; when a person
+    confirms a cause (for example one of the Step 3 candidates), set `root_cause` and
+    `root_caused_at`; when the incident is closed or a person marks it fixed or expected, set
+    `resolved_at`. Use the time of that event, not the run time.
+  - `next_action: "escalate"` means nobody acknowledged it within the SLA; mention it again in the
+    report. `close_incident` means the signal cleared while an incident is still linked; suggest
+    closing it rather than closing it yourself.
+
 ### Step 5 — Save the Live Report
 
 After reporting, refresh the shared Live Report `FinOps: Cost Anomalies` so the result is visible in Operations Hub. A scheduled task that already has ListReports/SaveReport steps owns this; follow it and do not save twice.
@@ -224,7 +295,8 @@ This skill complements Microsoft's native anomaly detection; it does not replace
   - other spikes and drops → changed
 - **KPIs** to track over time, in the Monthly Review: number of anomalies, their cost impact, time
   to detect, time to resolve, and false positives. `finops-kpi-scorecard` reports the anomaly count
-  and impact under `benchmarks`, and scores `anomaly_impact_pct`.
+  and impact under `benchmarks`, and scores `anomaly_impact_pct`. `lifecycle.py` (Step 4b) adds
+  time to detect, acknowledge, and resolve, % with root cause, and unresolved anomaly cost.
 - Combine automated detection with a periodic manual review of cost trends. The weekly and monthly
   Live Reports provide that review.
 
@@ -248,6 +320,8 @@ Last reviewed: 2026-10-23
 | Microsoft Fabric cost | Not in the Consumption surface — out of scope; state it explicitly |
 | Weak tag coverage | Where tags are missing, correlate on resource/RG identity instead of team/owner |
 | Correlation != causation | Present candidate causes with evidence; do not claim certainty |
+| Step change absorbed by the baseline | A sustained increase can stop being flagged and be auto-`cleared` while cost stays high; check `current_usd` before confirming a `cleared` resolution |
+| Lifecycle history | Only as good as the records saved in agent memory; with no prior records every anomaly is `new` |
 | Cost Management Reader missing | `prepare_usage_details` reports `missing_cost_count` for rows with no cost at all — stop and report the missing grant, don't guess (a null `costInUSD` on EA rows is expected, not missing access) |
 
 ## Testing
@@ -256,4 +330,5 @@ Last reviewed: 2026-10-23
 `tests/test_detect.py` for the Layer-1 suite (known spike, tiny-meter floor, new-spend labelling,
 flat-history no-false-alarm, week-over-week creep, dollar-impact ranking, partial-last-day
 handling, drops incl. drop-to-zero, credits/refunds isolation and `summarize_credits`, tag-string
-parsing, and the `sustained` flag).
+parsing, and the `sustained` flag) and the `lifecycle.py` tests (stable ids, idempotent re-runs,
+acknowledge/root cause/resolve, auto-clear, recurrence, and dimension de-duplication).
