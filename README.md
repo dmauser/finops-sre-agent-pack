@@ -273,9 +273,9 @@ only the ones you need; see [Estimated cost](docs/COST.md).
 | Path | Creates the agent | Default scheduled tasks |
 |---|---|---|
 | [Install with GitHub Copilot](#install-with-github-copilot) | Optional (runs `deploy.sh`) | You choose |
-| [Automated deployment](#automated-deployment) (`deploy.sh`) | Yes, or reuses an existing one | Cost Optimization only (`--tasks all` for 12) |
+| [Automated deployment](#automated-deployment) (`deploy.sh`) | Yes, or reuses an existing one | Cost Optimization only (`--tasks all` for all 13), created **Paused** (`--enable-tasks` to start) |
 | [Manual (portal)](#manual-portal) | Yes, by hand | The ones you create |
-| [Installer for an existing agent](#installer-for-an-existing-agent) (`install-api.sh`) | No | All 12 (`TASK_IDS` to limit) |
+| [Installer for an existing agent](#installer-for-an-existing-agent) (`install-api.sh`) | No | All 13 (`TASK_IDS` to limit), created **Paused** (`ENABLE_TASKS=1` to start) |
 
 ### Install with GitHub Copilot
 
@@ -292,10 +292,11 @@ Install the Azure SRE Agent FinOps pack from https://github.com/dmauser/finops-s
 3. Ask me whether to create a new SRE Agent or add the pack to an existing one.
    - New agent: ask for the agent name, Azure region, and resource group.
    - Existing agent: ask for the agent name and resource group.
-4. Ask whether to schedule only the weekly Cost Optimization report (default) or all reports.
+4. Ask whether to schedule only the weekly Cost Optimization report (default) or all reports,
+   and whether to start them now (--enable-tasks) or leave them paused (the default).
 5. Run plugins/finops/deploy/deploy.sh with --dry-run first, show me the plan, and wait for my
    approval. Then run it for real, for example:
-     ./plugins/finops/deploy/deploy.sh -n <agent> -l <region> -g <rg> [--tasks all]
+     ./plugins/finops/deploy/deploy.sh -n <agent> -l <region> -g <rg> [--tasks all] [--enable-tasks]
    If the run fails because the service cannot clone the repository, re-run the same command
    once; deploy.sh is idempotent.
 6. List the optional roles from the README "Permissions" table that are still missing
@@ -303,8 +304,9 @@ Install the Azure SRE Agent FinOps pack from https://github.com/dmauser/finops-s
    agent's managed identity, not to my user: give the exact az commands using its principal ID
    with --assignee-principal-type ServicePrincipal, but do not run them without my approval.
 7. Summarize what was installed, the roles that were granted, and each task's schedule. Remind
-   me that no Live Report exists until a task runs, and explain how to use Run now and open
-   Operations Hub > Live Reports in the SRE Agent portal.
+   me that tasks are paused unless I chose --enable-tasks, that no Live Report exists until a
+   task runs, and explain how to resume a task, use Run now, and open Operations Hub > Live
+   Reports in the SRE Agent portal.
 8. If you changed my default az subscription, switch it back.
 
 Do not modify or delete any existing Azure resources other than the SRE Agent you create or
@@ -323,6 +325,11 @@ It prompts only for the agent name, region, and resource group:
 ```bash
 ./plugins/finops/deploy/deploy.sh            # add --tasks all for every report, -y for CI
 ```
+
+**Scheduled tasks are created Paused**, so a new install spends no active flow until you opt in.
+Pass `--enable-tasks` (or `ENABLE_TASKS=1`) to start them Active, or resume the ones you want later
+under **Scheduled tasks** in the SRE Agent portal. Re-running the installer keeps each task's current
+Active or Paused state; `--enable-tasks` resumes the selected tasks that are paused.
 
 To add the pack to an agent that already exists, run `deploy.sh -n <agent> -g <rg>`.
 
@@ -343,9 +350,9 @@ Optional settings (environment variables):
 
 #### First run and troubleshooting
 
-- **No reports yet?** A Live Report is created on its task's first run. In
+- **No reports yet?** A Live Report is created on its task's first run, and tasks start Paused. In
   [sre.azure.com](https://sre.azure.com), open the agent, go to **Scheduled tasks**, choose a FinOps
-  task, and select **Run now**. Then open **Operations Hub → Live Reports**.
+  task, **Resume** it so it runs on schedule, and select **Run now** for a first report. Then open **Operations Hub → Live Reports**.
 - **Plugin clone failed.** The agent service occasionally fails to clone the repository on the first
   attempt. Re-run the same `deploy.sh` command; it never re-provisions an existing agent and only
   upserts the configuration.

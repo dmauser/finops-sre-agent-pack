@@ -10,6 +10,21 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.4.2] - 2026-12-02
+
+Scheduled reports are now off by default on a new install.
+
+### Changed
+
+- **Scheduled tasks are created Paused**: `install-api.sh` and `deploy.sh` now pause each newly created
+  task, so a fresh install runs nothing and spends no active flow until you opt in. Opt in with
+  `deploy.sh --enable-tasks` or `ENABLE_TASKS=1`, or resume tasks yourself under **Scheduled tasks** in
+  the SRE Agent portal. Re-running the installer keeps each existing task's Active or Paused state;
+  `ENABLE_TASKS=1` resumes the selected tasks that are paused (combine with `TASK_IDS` to pick them).
+  The install summary lists each task's state and how to enable the paused ones.
+- Docs (README, onboarding, cost guide, plugin README) describe the paused default and the
+  `--enable-tasks` / `ENABLE_TASKS` option, and now count 13 report tasks.
+
 ## [0.4.1] - 2026-12-02
 
 Layout polish for the Live Reports and a test suite that passes on Windows.
@@ -332,7 +347,8 @@ Optimization).
   Reports; the `finops-investigator` agent; managed-scope enforcement; deterministic UsageDetails
   preparation; governed budget planning scripts.
 
-[Unreleased]: https://github.com/dmauser/finops-sre-agent-pack/compare/v0.4.1...HEAD
+[Unreleased]: https://github.com/dmauser/finops-sre-agent-pack/compare/v0.4.2...HEAD
+[0.4.2]: https://github.com/dmauser/finops-sre-agent-pack/compare/v0.4.1...v0.4.2
 [0.4.1]: https://github.com/dmauser/finops-sre-agent-pack/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/dmauser/finops-sre-agent-pack/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/dmauser/finops-sre-agent-pack/compare/v0.2.0...v0.3.0

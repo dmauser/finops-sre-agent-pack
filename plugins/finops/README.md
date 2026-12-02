@@ -292,6 +292,8 @@ Configuration: required `AGENT_RESOURCE_ID`; optional `ENDPOINT` (consistency ch
 `PLUGIN_SOURCE=marketplace` (or `direct` to install from the GitHub URL with auto-update, like the
 portal's *Install from URL*; `deploy/deploy.sh` uses `direct`), `PLUGIN_PATH=plugins/finops`,
 `TASK_IDS=all` (comma-separated task ids from `scheduled-tasks/task-manifest.json` to install a subset),
+`ENABLE_TASKS=0` (new tasks are created **Paused**; `1` starts them Active and resumes selected paused
+tasks; re-runs otherwise keep each task's current state),
 `MARKETPLACE_NAME=finops-pack`, `PLUGIN_NAME=finops`, `REPO_SLUG=dmauser/finops-sre-agent-pack`,
 `GITHUB_PAT`, `FINOPS_AGENT_NAME=finops-investigator`, `TASK_AGENT_NAME=finops-investigator`,
 `FINOPS_MCP_TOOLS`, `FINOPS_CONNECTORS`, `TASK_NAME`,

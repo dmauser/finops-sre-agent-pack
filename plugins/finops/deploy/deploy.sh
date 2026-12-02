@@ -17,11 +17,12 @@
 #   ./deploy.sh                                   # interactive
 #   ./deploy.sh -y                                # accept defaults, no prompts
 #   ./deploy.sh -n my-finops -l eastus2 -g rg-finops -y
-#   ./deploy.sh --tasks all                       # all 8 scheduled tasks / 6 Live Reports
+#   ./deploy.sh --tasks all                       # every scheduled task / Live Report
+#   ./deploy.sh --enable-tasks                    # start the tasks Active (default: Paused)
 #   ./deploy.sh --dry-run                         # validate only, change nothing
 #
 # Environment overrides: SRE_AGENT_NAME, LOCATION, RESOURCE_GROUP, SUBSCRIPTION_ID, TASK_IDS,
-# COST_OPT_CRON, ALERT_EMAIL, GITHUB_REPO, REPO_SLUG (fork owner/repo), GITHUB_PAT,
+# ENABLE_TASKS=1, COST_OPT_CRON, ALERT_EMAIL, GITHUB_REPO, REPO_SLUG (fork owner/repo), GITHUB_PAT,
 # GRANT_COMMITMENT_READERS=1, plus every install-api.sh variable.
 #
 # Requires: az (logged in, Owner or User Access Administrator + Contributor on the
@@ -49,6 +50,7 @@ SUBSCRIPTION_ID="${SUBSCRIPTION_ID:-}"
 TASK_IDS="${TASK_IDS:-$DEFAULT_TASK_IDS}"
 # Empty means "use the manifest defaultCron" (render_tasks.py treats "" as unset).
 COST_OPT_CRON="${COST_OPT_CRON:-}"
+ENABLE_TASKS="${ENABLE_TASKS:-0}"
 ASSUME_YES="${ASSUME_YES:-0}"
 DRY_RUN=0
 FORCE_INFRA="${FORCE_INFRA:-0}"
@@ -67,6 +69,7 @@ while [ $# -gt 0 ]; do
     -g|--resource-group) RESOURCE_GROUP="${2:?}"; shift 2;;
     -s|--subscription) SUBSCRIPTION_ID="${2:?}"; shift 2;;
     --tasks) TASK_IDS="${2:?}"; shift 2;;
+    --enable-tasks) ENABLE_TASKS=1; shift;;
     -y|--yes) ASSUME_YES=1; shift;;
     --dry-run) DRY_RUN=1; shift;;
     -h|--help) usage;;
@@ -121,8 +124,9 @@ LOCATION="$(printf '%s' "$LOCATION" | tr '[:upper:]' '[:lower:]' | tr -d ' ')"
   die "Invalid resource group name: $RESOURCE_GROUP"
 
 AGENT_RESOURCE_ID="/subscriptions/$SUBSCRIPTION_ID/resourceGroups/$RESOURCE_GROUP/providers/Microsoft.App/agents/$SRE_AGENT_NAME"
-printf '  Agent        : %s\n  Region       : %s\n  Resource grp : %s\n  Tasks        : %s\n  Plugin source: https://github.com/%s/plugins/finops (auto-update)\n' \
-  "$SRE_AGENT_NAME" "$LOCATION" "$RESOURCE_GROUP" "$TASK_IDS" "${REPO_SLUG:-dmauser/finops-sre-agent-pack}"
+case "$ENABLE_TASKS" in 1|true|TRUE|True|yes) TASK_STATE_LABEL="Active";; *) TASK_STATE_LABEL="Paused (use --enable-tasks to start them)";; esac
+printf '  Agent        : %s\n  Region       : %s\n  Resource grp : %s\n  Tasks        : %s\n  New tasks    : %s\n  Plugin source: https://github.com/%s/plugins/finops (auto-update)\n' \
+  "$SRE_AGENT_NAME" "$LOCATION" "$RESOURCE_GROUP" "$TASK_IDS" "$TASK_STATE_LABEL" "${REPO_SLUG:-dmauser/finops-sre-agent-pack}"
 
 # Fail fast on a bad task selection before touching Azure.
 TASK_IDS="$TASK_IDS" python3 - "$TASKS_DIR" <<'PY' || die "Invalid --tasks/TASK_IDS."
@@ -222,10 +226,12 @@ env -u AGENT_NAME \
   MI_OBJECT_ID="$MI_OBJECT_ID" \
   PLUGIN_SOURCE="${PLUGIN_SOURCE:-direct}" \
   TASK_IDS="$TASK_IDS" \
+  ENABLE_TASKS="$ENABLE_TASKS" \
   COST_OPT_CRON="$COST_OPT_CRON" \
   bash "$INSTALLER"
 
 say "FinOps SRE Agent ready"
 printf '  • Portal : https://portal.azure.com/#@/resource%s\n' "$AGENT_RESOURCE_ID"
 printf '  • Agent  : https://sre.azure.com  (select %s)\n' "$SRE_AGENT_NAME"
-printf '  • Next   : run a task once from Scheduled tasks > Run now to create the Live Report immediately.\n'
+printf '  • Next   : tasks are created Paused unless you passed --enable-tasks. Resume the ones you want under\n'
+printf '             Scheduled tasks, and use Run now once to create each Live Report immediately.\n'

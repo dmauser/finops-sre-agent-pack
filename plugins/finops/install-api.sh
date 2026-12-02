@@ -27,6 +27,8 @@
 #   GITHUB_PAT=<pat> AGENT_RESOURCE_ID=<id> ./install-api.sh
 #   # portal-equivalent "Install from URL" (auto-update) instead of a marketplace, one task only:
 #   PLUGIN_SOURCE=direct TASK_IDS=cost-optimization-report AGENT_RESOURCE_ID=<id> ./install-api.sh
+#   # scheduled tasks are created Paused by default; start (or resume) them Active instead:
+#   ENABLE_TASKS=1 AGENT_RESOURCE_ID=<id> ./install-api.sh
 #   # to create the agent resource itself as well, use deploy/deploy.sh
 #
 set -euo pipefail
@@ -45,6 +47,7 @@ PLUGIN_NAME="${PLUGIN_NAME:-finops}"
 PLUGIN_SOURCE="${PLUGIN_SOURCE:-marketplace}"     # marketplace | direct (portal "Install from URL")
 PLUGIN_PATH="${PLUGIN_PATH:-plugins/finops}"      # plugin folder inside the repo (direct mode)
 TASK_IDS="${TASK_IDS:-all}"                       # comma-separated task ids from task-manifest.json, or "all"
+ENABLE_TASKS="${ENABLE_TASKS:-0}"                 # 0 = new tasks start paused (default); 1 = start/resume them Active
 SKILL_NAME="${SKILL_NAME:-finops-cost-anomaly-detection}"
 REPO_SLUG="${REPO_SLUG:-dmauser/finops-sre-agent-pack}"   # owner/repo (marketplace sourceUrl)
 SOURCE_FORMAT="${SOURCE_FORMAT:-copilot}"
@@ -85,6 +88,11 @@ case "$FINOPS_AGENT_NAME" in
 esac
 [ -z "${FINOPS_EXTRA_TOOLS:-}" ] || \
   die "FINOPS_EXTRA_TOOLS is no longer supported: the FinOps agent core tool set is fixed and read-only."
+case "$ENABLE_TASKS" in
+  1|true|TRUE|True|yes) ENABLE_TASKS=1;;
+  0|false|FALSE|False|no|'') ENABLE_TASKS=0;;
+  *) die "ENABLE_TASKS must be 1 (start tasks Active) or 0 (new tasks start paused).";;
+esac
 case "$PLUGIN_SOURCE" in
   marketplace|direct) ;;
   *) die "PLUGIN_SOURCE must be 'marketplace' or 'direct'.";;
@@ -749,10 +757,22 @@ while IFS=$'\x1f' read -r retired_id retired_name; do
 done < "$INSTALL_WORK_DIR/retired-plan.tsv"
 
 # upsert_task BODY NAME AGENT CRON ID CURRENT_AGENT STATUS
+# Task state: new tasks start Paused unless ENABLE_TASKS=1, so a fresh install spends no
+# active flow until someone opts in. Existing tasks keep their Active/Paused state across
+# re-runs; ENABLE_TASKS=1 resumes the selected tasks that are paused.
 TASK_SUMMARY=()
+is_paused() { case "$1" in paused|Paused|PAUSED) return 0;; *) return 1;; esac; }
+set_task_state() {  # set_task_state ID pause|resume NAME
+  api POST "/api/v1/scheduledtasks/$1/$2"
+  case "$HTTP_CODE" in
+    200|204) ;;
+    *) die "Could not $2 scheduled task '$3' (HTTP $HTTP_CODE): $RESP_BODY";;
+  esac
+}
 upsert_task() {
   local body="$1" name="$2" payload_agent="$3" cron="$4"
   local task_id="$5" current_agent="$6" current_status="$7"
+  local state="Active"
   [ "$payload_agent" = "$TASK_AGENT_NAME" ] || \
     die "Rendered task '$name' targets unexpected agent '$payload_agent'."
 
@@ -762,7 +782,7 @@ upsert_task() {
     warn "Replacing scheduled task '$name' to change agent '$current_agent' -> '$TASK_AGENT_NAME'"
     api DELETE "/api/v1/scheduledtasks/${task_id}"
     case "$HTTP_CODE" in
-      200|204) task_id="";;
+      200|204) task_id=""; [ -n "$current_status" ] || current_status="Active";;
       *) die "Task replacement delete failed (HTTP $HTTP_CODE): $RESP_BODY";;
     esac
   fi
@@ -770,34 +790,34 @@ upsert_task() {
   if [ -n "$task_id" ]; then
     api PUT "/api/v1/scheduledtasks/${task_id}" "$body"
     case "$HTTP_CODE" in
-      200|201|204) ok "Scheduled task updated: $name ($task_id)";;
+      200|201|204) ;;
       *) die "Task update failed (HTTP $HTTP_CODE): $RESP_BODY";;
     esac
+    if is_paused "$current_status"; then
+      if [ "$ENABLE_TASKS" = "1" ]; then
+        set_task_state "$task_id" resume "$name"
+      else
+        state="Paused"
+      fi
+    fi
+    ok "Scheduled task updated ($state): $name ($task_id)"
   else
     api POST /api/v1/scheduledtasks "$body"
     case "$HTTP_CODE" in
-      200|201)
-        local created_id
-        created_id="$(printf '%s' "$RESP_BODY" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("taskId",""))' 2>/dev/null || true)"
-        case "$current_status" in
-          paused|Paused|PAUSED)
-            if [ -n "$created_id" ]; then
-              api POST "/api/v1/scheduledtasks/${created_id}/pause"
-              case "$HTTP_CODE" in
-                200|204) ok "Scheduled task recreated and paused: $name";;
-                *) die "Task recreated but pause restore failed (HTTP $HTTP_CODE): $RESP_BODY";;
-              esac
-            else
-              ok "Scheduled task created: $name"
-            fi
-            ;;
-          *) ok "Scheduled task created: $name";;
-        esac
-        ;;
+      200|201) ;;
       *) die "Task create failed (HTTP $HTTP_CODE): $RESP_BODY";;
     esac
+    local created_id
+    created_id="$(printf '%s' "$RESP_BODY" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("taskId",""))' 2>/dev/null || true)"
+    # Brand-new tasks follow ENABLE_TASKS; a replaced task keeps its previous state.
+    if [ "$ENABLE_TASKS" != "1" ] && { [ -z "$current_status" ] || is_paused "$current_status"; }; then
+      [ -n "$created_id" ] || die "Task '$name' was created but returned no taskId, so it cannot be paused; pause it in the portal."
+      set_task_state "$created_id" pause "$name"
+      state="Paused"
+    fi
+    ok "Scheduled task created ($state): $name"
   fi
-  TASK_SUMMARY+=("$name"$'\t'"$cron")
+  TASK_SUMMARY+=("$name"$'\t'"$cron"$'\t'"$state")
 }
 
 task_index=0
@@ -850,10 +870,17 @@ printf '  • Skills : finops-cost-anomaly-detection, finops-rightsizing-advisor
 printf '  • Agent  : "%s" (standalone, autonomous, read-only; task target: "%s")\n' "$FINOPS_AGENT_NAME" "$TASK_AGENT_NAME"
 printf '  • Budget planning: advisory proposals may include a human-run script; the agent and installer execute no budget writes and add no budget-write RBAC\n'
 printf '  • Tasks  :\n'
+paused_count=0
 for task_entry in "${TASK_SUMMARY[@]}"; do
-  IFS=$'\t' read -r task_name task_cron <<< "$task_entry"
-  printf '      - "%s" (%s)\n' "$task_name" "$task_cron"
+  IFS=$'\t' read -r task_name task_cron task_state <<< "$task_entry"
+  printf '      - "%s" (%s) [%s]\n' "$task_name" "$task_cron" "$task_state"
+  [ "$task_state" = "Paused" ] && paused_count=$((paused_count + 1))
 done
+if [ "$paused_count" -gt 0 ]; then
+  printf '    %s task(s) are Paused and will not run or spend active flow until enabled.\n' "$paused_count"
+  printf '    Enable them in the SRE Agent portal (Scheduled tasks > Resume), or re-run with ENABLE_TASKS=1\n'
+  printf '    (combine with TASK_IDS=<ids> to enable only some).\n'
+fi
 printf '  • Live Reports:\n'
 for report_name in "${LIVE_REPORT_NAMES[@]}"; do
   printf '      - "%s"\n' "$report_name"

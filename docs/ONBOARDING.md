@@ -105,7 +105,8 @@ kept, and phase 2 only upserts.
 | `-l` / `LOCATION` | `centralus` | Region; must be a region that supports SRE Agent (e.g. `eastus2`, `swedencentral`, `uksouth`, `australiaeast`) |
 | `-g` / `RESOURCE_GROUP` | `SRE-FinOps-Demo` | Resource group, created if missing |
 | `-s` / `SUBSCRIPTION_ID` | current `az` subscription | Target subscription |
-| `--tasks` / `TASK_IDS` | `cost-optimization-report` | Comma-separated task ids, or `all` for all 12 tasks (each saves a Live Report; anomaly alerts and the monthly review also email) |
+| `--tasks` / `TASK_IDS` | `cost-optimization-report` | Comma-separated task ids, or `all` for all 13 tasks (each saves a Live Report; anomaly alerts and the monthly review also email) |
+| `--enable-tasks` / `ENABLE_TASKS=1` | off (tasks created **Paused**) | Start new tasks Active and resume selected paused ones. Without it, resume tasks yourself in the portal |
 | `COST_OPT_CRON` | `0 17 * * 1` (manifest default) | Cost Optimization schedule (UTC). Other tasks use their own `*_CRON` variables; see `task-manifest.json` |
 | `ALERT_EMAIL`, `GITHUB_REPO` | unset | Email delivery and change correlation for the email-review tasks |
 | `GRANT_COMMITMENT_READERS=1` | off | Also grant tenant-level Reservations Reader and Savings plan Reader (needs elevated access) |
@@ -135,8 +136,10 @@ Task ids: `cost-anomaly`, `cost-overview-report`, `rightsizing-savings-report`,
 **Already have an agent?** Point the script at it with `-n` and `-g`. Phase 1 is skipped, and the
 plugin, subagent, tasks and RBAC are added.
 
-After the script finishes, select **Run now** on the task to produce the first report instead of
-waiting for Monday (see [Verify](#6-verify)).
+The tasks are created **Paused** unless you passed `--enable-tasks`, so nothing runs or adds active
+flow cost until you opt in. After the script finishes, open **Scheduled tasks**, **Resume** the tasks
+you want, and select **Run now** to produce the first report instead of waiting for the schedule (see
+[Verify](#6-verify)). Re-running the script keeps each task's current Active or Paused state.
 
 ---
 
@@ -233,7 +236,8 @@ To fill in the **Form** tab field by field instead, see
 
 ### 6. Verify
 
-1. In **Scheduled tasks**, select **Run now** on the task.
+1. In **Scheduled tasks**, make sure the task is **Active** (resume it if the installer created it
+   Paused), then select **Run now**.
 2. When the run finishes, open **Operations Hub → Live Reports → FinOps: Cost Optimization** and
    check that **Refreshed** shows the current time.
 3. In chat, type `/agent`, select `finops-investigator`, and ask

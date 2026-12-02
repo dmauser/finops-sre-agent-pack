@@ -78,9 +78,12 @@ Moving a daily report to a weekly schedule cuts its cost by about 85%.
 
 You don't have to run every report. Enable only the ones that answer questions your team acts on:
 
+- **Tasks are created Paused.** A new install runs nothing and uses no active flow until you resume
+  a task in the portal or install with `--enable-tasks` (`deploy.sh`) or `ENABLE_TASKS=1`
+  (`install-api.sh`). Re-running the installer keeps each task's Active or Paused state.
 - **`deploy.sh`** installs only **Cost Optimization** by default. Add more with
   `--tasks cost-optimization-report,waste-finder-report`, or use `--tasks all` for every report.
-- **`install-api.sh`** installs all 12 by default. Limit it with `TASK_IDS`, for example
+- **`install-api.sh`** installs all 13 by default. Limit it with `TASK_IDS`, for example
   `TASK_IDS=cost-overview-report,budget-status-report AGENT_RESOURCE_ID=<id> ./plugins/finops/install-api.sh`.
 - **After install**, pause or delete a task under **Scheduled tasks** in the SRE Agent portal. A paused
   task uses no active flow.

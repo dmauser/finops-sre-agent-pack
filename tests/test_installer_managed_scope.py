@@ -5,7 +5,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
-from _tooling import PYTHON
+from _tooling import BASH, PYTHON, bash_path
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -346,8 +346,7 @@ def test_scheduled_tasks_are_listed_once_for_upserts_and_freshly_for_verificatio
         "api GET /api/v1/scheduledtasks", verification_start
     ) > verification_start
     assert 'api DELETE "/api/v1/scheduledtasks/${task_id}"' in function
-    assert "paused|Paused|PAUSED)" in function
-    assert 'api POST "/api/v1/scheduledtasks/${created_id}/pause"' in function
+    assert "set_task_state" in function
     assert '"$TASK_RENDERER" verify-install' in script[verification_start:]
 
 
@@ -705,3 +704,66 @@ def test_generated_task_files_and_cost_optimization_prompt_meet_reduction_target
     )
     prompt_bytes = len(module.render_task(task, reference=True)["agentPrompt"].encode())
     assert prompt_bytes <= 5_039 * 0.75
+
+
+def _run_upsert(tmp_path, *, enable, task_id="", current_agent="", status=""):
+    """Run the real upsert_task against a stub api that records each call."""
+    script = _script()
+    start = script.index("TASK_SUMMARY=()")
+    end = script.index("task_index=0", start)
+    harness = tmp_path / "harness.sh"
+    harness.write_text(
+        "set -euo pipefail\n"
+        "ok(){ :; }; warn(){ :; }; die(){ echo \"DIE $*\" >&2; exit 1; }\n"
+        f"python3(){{ \"{bash_path(PYTHON)}\" \"$@\"; }}\n"
+        "api(){ echo \"$1 $2\" >> calls.log; HTTP_CODE=200;"
+        " RESP_BODY='{\"taskId\":\"new-id\"}'; }\n"
+        "TASK_AGENT_NAME=finops-investigator\n"
+        f"ENABLE_TASKS={enable}\n"
+        + script[start:end]
+        + f'upsert_task body.json "FinOps: T" finops-investigator "0 9 * * 1" '
+        f'"{task_id}" "{current_agent}" "{status}"\n'
+        'printf "%s\\n" "${TASK_SUMMARY[0]##*$\'\\t\'}" > state.txt\n',
+        encoding="utf-8",
+        newline="\n",
+    )
+    result = subprocess.run(
+        [BASH, bash_path(harness)], cwd=tmp_path, capture_output=True, text=True
+    )
+    assert result.returncode == 0, result.stderr
+    calls = (tmp_path / "calls.log").read_text().split("\n")[:-1]
+    return calls, (tmp_path / "state.txt").read_text().strip()
+
+
+@pytest.mark.skipif(BASH is None, reason="bash not available")
+@pytest.mark.parametrize(
+    "enable, task_id, agent, status, calls, state",
+    [
+        # Fresh install: tasks start paused unless ENABLE_TASKS=1.
+        (0, "", "", "", ["POST /api/v1/scheduledtasks", "POST /api/v1/scheduledtasks/new-id/pause"], "Paused"),
+        (1, "", "", "", ["POST /api/v1/scheduledtasks"], "Active"),
+        # Re-runs preserve the current state; ENABLE_TASKS=1 resumes paused tasks.
+        (0, "t1", "finops-investigator", "Active", ["PUT /api/v1/scheduledtasks/t1"], "Active"),
+        (0, "t1", "finops-investigator", "Paused", ["PUT /api/v1/scheduledtasks/t1"], "Paused"),
+        (1, "t1", "finops-investigator", "Paused", ["PUT /api/v1/scheduledtasks/t1", "POST /api/v1/scheduledtasks/t1/resume"], "Active"),
+        (1, "t1", "finops-investigator", "Active", ["PUT /api/v1/scheduledtasks/t1"], "Active"),
+        # Agent retarget recreates the task and keeps its previous state.
+        (0, "t1", "old-agent", "Active", ["DELETE /api/v1/scheduledtasks/t1", "POST /api/v1/scheduledtasks"], "Active"),
+        (0, "t1", "old-agent", "Paused", ["DELETE /api/v1/scheduledtasks/t1", "POST /api/v1/scheduledtasks", "POST /api/v1/scheduledtasks/new-id/pause"], "Paused"),
+    ],
+)
+def test_scheduled_tasks_start_paused_unless_enabled(tmp_path, enable, task_id, agent, status, calls, state):
+    got_calls, got_state = _run_upsert(
+        tmp_path, enable=enable, task_id=task_id, current_agent=agent, status=status
+    )
+    assert got_calls == calls
+    assert got_state == state
+
+
+def test_enable_tasks_is_validated_and_defaults_off():
+    script = _script()
+    assert 'ENABLE_TASKS="${ENABLE_TASKS:-0}"' in script
+    assert "ENABLE_TASKS must be 1" in script
+    deploy = (ROOT / "plugins" / "finops" / "deploy" / "deploy.sh").read_text()
+    assert "--enable-tasks) ENABLE_TASKS=1" in deploy
+    assert 'ENABLE_TASKS="$ENABLE_TASKS"' in deploy
