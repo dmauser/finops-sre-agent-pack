@@ -115,6 +115,10 @@ model = {
     "warnings": [],
     "metrics": [
         {"label": "30-day spend", "value": "$123.45", "detail": "AmortizedCost"},
+        # Optional KPI presentation fields:
+        # "spark": [11.2, 12.9, 12.3, 14.8],  # >= 2 finite numbers; static inline SVG trend
+        # "delta": "+8.4% vs prior 30 days",  # short change chip under the value
+        # "deltaTone": "warning",             # neutral, good, warning, or critical
     ],
     "chart": {
         "type": "line",
@@ -129,7 +133,20 @@ model = {
         #                                   # horizontal with > 8 labels or a label > 14 chars
         # "referenceValue": 100,            # draws a dashed reference line, e.g. a budget limit
         # "referenceLabel": "Budget limit (100%)",
+        # "layout": "half",                 # full (default) or half; two consecutive half
+        #                                   # cards share a row, a lone half spans the row
+        # "description": "Why this chart matters.",
+        # "showValues": True,               # print values on bars (default for horizontal bars)
+        # "series": [                       # bar/line only; replaces values with named series
+        #     {"label": "Covered", "values": [5, 7], "tone": "good"},
+        #     {"label": "On-demand", "values": [3, 1], "tone": "warning"},
+        # ],
+        # "stacked": True,                  # stack the series
+        # "centerLabel": "Unallocated",     # doughnut only: text in the hole
+        # "centerValue": "12.4%",
     },
+    # Optional extra visuals rendered after the primary chart, each validated like "chart"
+    # (default layout half): "charts": [{"type": "doughnut", ...}],
     "sections": [
         {
             "title": "Top services",
@@ -137,6 +154,11 @@ model = {
             "columns": ["Service", "Cost"],
             "rows": [["Storage", "$80.00"]],
             "emptyMessage": "No service cost rows.",
+            # Optional presentation fields:
+            # "layout": "half",            # full (default) or half, paired like charts
+            # "barColumn": "Cost",         # in-cell data bar scaled to the column peak; the
+            #                              # value text is always shown beside the bar
+            # "totals": ["Total", "$80.00"],  # footer row; must match columns in length
         }
     ],
 }
@@ -146,7 +168,10 @@ All displayed values must already be computed by deterministic analysis code. Th
 derive FinOps totals or recommendations.
 
 Invalid optional chart fields raise `ValueError`: `tones` must match `values` in length, `valueFormat`
-and `orientation` must use the listed values, and `referenceValue` must be a number.
+and `orientation` must use the listed values, and `referenceValue` must be a number. Every
+`series` must match `labels` in length and use a valid tone, doughnuts reject `series`, `layout`
+must be `full` or `half`, a `barColumn` must name a column, `totals` must match the columns, and a
+metric `spark` must hold at least two finite numbers.
 
 ## Presentation
 
@@ -155,18 +180,24 @@ Every report uses the same Azure executive layout. Presentation never changes a 
 1. **Header**: report title, description, last-refreshed time, scope, and status chips (Complete or
    Partial data, the number of metrics needing action or to watch, and the number of data notes).
 2. **Partial-data banner**: shown only when `partial` is true, above the metrics.
-3. **Metrics**: KPI cards; a `tone` adds a colored accent and a Good/Watch/Action label.
-4. **Chart**: tones color individual bars; a reference line marks thresholds such as 100% of budget.
+3. **Metrics**: KPI cards; a `tone` adds a colored accent and a Good/Watch/Action label, `delta`
+   adds a change chip, and `spark` adds a static trend line. Bands of up to five cards share one
+   row; larger bands split into balanced rows (8 -> 4 + 4, 7 -> 4 + 3) instead of leaving orphans.
+4. **Charts**: the primary chart, then any `charts`; tones color individual bars or doughnut slices;
+   a reference line marks thresholds such as 100% of budget; doughnuts list each value and its share
+   beside the ring. Half-width charts and sections form a two-column dashboard grid.
 5. **Data quality and methodology notes**: every warning, in a collapsible panel whose summary shows
    the count.
 6. **Sections**: tables. Whole-cell status values (for example `validated`, `fail`, `over`) render as
    badges with their original text; snake_case values are humanized with the original kept as a
    tooltip; Azure resource IDs show the resource name with the full ID expandable. Tables with more
-   than 20 rows show the first 15 and keep the rest under "Show N more rows".
+   than 20 rows show the first 15 and keep the rest under "Show N more rows". A `barColumn` adds a
+   compact data bar beside each numeric value, and `totals` adds a footer row.
 7. **Footer**: managed scope and provenance, stating that the page is a static snapshot that refreshes
    only when its scheduled task runs.
 
-Text colors meet WCAG AA contrast, and the layout collapses to one column below 640 px. CSP, nonce
+Color is never the only signal: tones also carry text labels, values, or shares. Text colors meet
+WCAG AA contrast, half-width cards stack below 860 px, and the KPI band uses two columns below 640 px. CSP, nonce
 placement, and Chart.js SRI are unchanged.
 
 ## Rendering API

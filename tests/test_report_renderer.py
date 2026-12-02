@@ -784,44 +784,44 @@ def test_all_adapters_render_empty_states(builder, empty):
         (
             models.build_cost_overview_model,
             _overview,
-            "21012f2aa4f1e6c78e446a02c205f6042038262d4ba60b92a52b6e41205477fe",
-            "02bd6c290ad33daece51e7783635b856ad3535344bf6639f1f1ba6a81d89999a",
+            "0bc01ba86ac27849b78578c565b7d171389c2f3693299afe9e637876d75295e4",
+            "5d45480e9aa7347bf8c367a525bda6262cb451fc70dbc7ca8d468fc95a5fc81f",
         ),
         (
             models.build_rightsizing_savings_model,
             _rightsizing,
-            "a97c5a522f5d8653f5d6b15162d1f33dae15c49799aba80a66acdd8cdb1f9277",
-            "cc96a7a98563d38c9b4c91d42ac742b05133476312d8b2fce9f79cb4c2c8b391",
+            "922f21966a65396a808dc565f07d13e0c189bb69e3a753380b0b77f2bb5a51c8",
+            "0fe4c5afb720a46273b23053371dd359a7c607cf68f8840d04d4b82d459df78e",
         ),
         (
             models.build_budget_status_model,
             _budgets,
-            "9061e8e697f70554f60b8f5117ccae9b2cf8495067e8ff2cc716de657b416d36",
-            "bd64c7dc2550bd2908c197d03a4a5ab48b4b796849b2f4a54e3ebcd9b4c20347",
+            "5d721912353be19a630f133f843c0c871d9c52591d65452f1b4ac304819e1d17",
+            "a08ef7aa2e706ceda7cee9d4fab7becbe9c68e7579b3f2828bcea9ec748bbb4a",
         ),
         (
             models.build_cost_optimization_model,
             _optimization,
-            "f79dc3af86ced160438f1935f8b3b1e44b57bcf21a23783a91befc6bb7fd8de8",
-            "eccb507668efde2f0f657152fc9532691842d638338b673b6a7c25f615392133",
+            "f63fd1e6a50bf00e41ff75dea3565b4e82a3b8d58112eb87c98d29b6321dbd78",
+            "6fcf665801a28129949f41e328ba258e756fd6316489638952a55068f7451557",
         ),
         (
             models.build_ai_spend_model,
             _ai_spend,
-            "ec0c391f9b5454c1f86bcf5db3c5c2489d7a5a32c0ccda2681afb827045142ff",
-            "ec75400a01de258a11bc7e9da7a3cf0d9a2cff6d4164bc7daba3bee12ac8e1a1",
+            "8201c41553e3eb788402877f6eac74b559cbd31a5c8581cbe80e0512acc06c03",
+            "57747e4f5e065e3e8e3bd62e9cd45e35223d767482d9d0b4f9781667750e7d61",
         ),
         (
             models.build_cost_vs_reliability_model,
             _reliability,
-            "d6443b5bd04a7c7766e12ac4d1fe2805cb439609a603d6d5be307100e6beffee",
-            "884221a4027660418891354a54b30cc819546b1735c1a98a1c9ca2d412fa0ead",
+            "bb35cd6111a0fc4265b175f1f3e601af425597ef25ae3ac534668ced6460c5ce",
+            "09304b9022c05260e3cae975a2fe13c4a11f4d67048af670f60329d8de3fd17a",
         ),
         (
             models.build_monthly_review_model,
             _monthly,
-            "432427964c61b4fa04bc98b604d76b7d27bf5e4a26fa8f0ca36c580269d431db",
-            "779fd8e74b43c76a76c6371b6358610830340758c0ca75dd464b097f0366d574",
+            "66e02f9236937e28c24965f1bb834ca9734571a748088aed8875803fde167bbf",
+            "c1594b69f879e7ce920102e2ec8afc1d114e52fa3ab4c15ea7e042b7a57c1017",
         ),
     ],
 )
@@ -1274,7 +1274,8 @@ def _contrast(foreground, background):
         ("critical", "#ffffff"), ("critical", "critical_bg"),
         ("muted", "neutral_bg"), ("muted", "good_bg"), ("muted", "warning_bg"),
         ("muted", "critical_bg"), ("muted", "info_bg"), ("brand_dark", "info_bg"),
-        ("text", "canvas"),
+        ("text", "canvas"), ("ink", "#ffffff"), ("ink", "canvas"), ("muted", "canvas"),
+        ("#ffffff", "ink"),
     ],
 )
 def test_palette_text_pairs_meet_wcag_aa(foreground, background):
@@ -1494,3 +1495,126 @@ def test_case_canonicalizer_prefers_common_mixed_case_spelling():
     assert name("MICROSOFT.COMPUTE") == "Microsoft.Compute"
     assert name("RG-A") == "rg-a"  # tie: deterministic spelling
     assert name("other") == "other"
+
+def _metric_band(count):
+    return [{"label": f"M{i}", "value": str(i)} for i in range(count)]
+
+
+def test_metrics_render_spark_delta_and_balanced_band():
+    model = _presentation_model(
+        metrics=[
+            {"label": "Spend", "value": "$3.00", "spark": [1, 3, 2], "delta": "+5% vs prior", "deltaTone": "warning"},
+            *_metric_band(7),
+        ]
+    )
+    output = renderer.render_report(model)
+    assert '<svg class="spark neutral"' in output
+    assert 'aria-label="Trend across 3 points"' in output
+    assert '<div class="metric-delta warning">+5% vs prior</div>' in output
+    assert 'class="kpis kpis-4"' in output
+    assert 'class="kpis kpis-5"' in renderer.render_report(_presentation_model(metrics=_metric_band(5)))
+    assert 'class="kpis kpis-3"' in renderer.render_report(_presentation_model(metrics=_metric_band(6)))
+
+
+@pytest.mark.parametrize(
+    ("metric", "message"),
+    [
+        ({"spark": [1]}, "metrics[0].spark must hold at least two finite numbers"),
+        ({"spark": [1, "x"]}, "metrics[0].spark must hold at least two finite numbers"),
+        ({"deltaTone": "loud"}, "metrics[0].deltaTone is invalid"),
+    ],
+)
+def test_metric_presentation_fields_are_validated(metric, message):
+    with pytest.raises(ValueError, match=re.escape(message)):
+        renderer.render_report(_presentation_model(metrics=[dict({"label": "A", "value": "1"}, **metric)]))
+
+
+def _table_section(title, **extra):
+    return dict(
+        {"title": title, "columns": ["Name", "Cost"], "rows": [["a", "$100.00"], ["b", "$25.00"], ["c", "—"]]},
+        **extra,
+    )
+
+
+def test_half_sections_pair_and_a_lone_half_spans_the_row():
+    output = renderer.render_report(
+        _presentation_model(
+            sections=[
+                _table_section("One", layout="half"),
+                _table_section("Two", layout="half"),
+                _table_section("Three", layout="half"),
+            ]
+        )
+    )
+    assert output.count('<section class="card half">') == 2
+    assert output.count('<section class="card full">') == 1
+    with pytest.raises(ValueError, match=re.escape("sections[0].layout must be full or half")):
+        renderer.render_report(_presentation_model(sections=[_table_section("X", layout="third")]))
+
+
+def test_bar_column_scales_to_peak_and_keeps_cell_text():
+    output = renderer.render_report(
+        _presentation_model(sections=[_table_section("Costs", barColumn="Cost")])
+    )
+    assert '<span class="cell-bar" style="width:100.0%"></span></span><span class="cell-value">$100.00</span>' in output
+    assert '<span class="cell-bar" style="width:25.0%"></span></span><span class="cell-value">$25.00</span>' in output
+    assert output.count('class="num has-bar"') == 2
+    with pytest.raises(ValueError, match=re.escape("sections[0].barColumn must name a column")):
+        renderer.render_report(_presentation_model(sections=[_table_section("X", barColumn="Nope")]))
+
+
+def test_totals_render_in_footer_and_must_match_columns():
+    output = renderer.render_report(
+        _presentation_model(sections=[_table_section("Costs", totals=["Total", "$125.00"])])
+    )
+    assert '<tfoot><tr class="totals">' in output
+    assert "$125.00" in output.split("<tfoot>", 1)[1]
+    with pytest.raises(ValueError, match=re.escape("sections[0].totals must match columns")):
+        renderer.render_report(_presentation_model(sections=[_table_section("X", totals=["Total"])]))
+
+
+def test_extra_charts_validate_series_and_honor_doughnut_tones():
+    donut = {
+        "type": "doughnut", "label": "Coverage", "labels": ["Allocated", "Unallocated"],
+        "values": [90, 10], "tones": ["good", "warning"], "centerLabel": "Unallocated", "centerValue": "10%",
+    }
+    output = renderer.render_report(_presentation_model(charts=[donut]))
+    assert f'style="background:{renderer.PALETTE["good"]}"' in output
+    assert f'style="background:{renderer.PALETTE["warning"]}"' in output
+    assert '<span class="legend-share">10.0%</span>' in output
+    assert "cd.tones && cd.tones[i]" in output
+
+    stacked = {
+        "type": "bar", "label": "Usage", "labels": ["a", "b"], "stacked": True,
+        "series": [{"label": "Covered", "values": [1, 2], "tone": "good"}, {"label": "On-demand", "values": [3, 4]}],
+    }
+    assert '"stacked":true' in renderer.render_report(_presentation_model(charts=[stacked]))
+    for bad, message in [
+        (dict(stacked, series=[{"label": "X", "values": [1]}]), "chart series values and labels must have equal length"),
+        (dict(donut, series=stacked["series"]), "chart.series is not supported for doughnut charts"),
+    ]:
+        with pytest.raises(ValueError, match=re.escape(message)):
+            renderer.render_report(_presentation_model(charts=[bad]))
+
+
+def test_allocation_and_commitment_models_add_dashboard_visuals():
+    allocation = models.build_cost_allocation_model(_allocation(), **_context())
+    assert allocation["chart"]["tones"][-1] == "warning"
+    assert allocation["chart"]["labels"][-1] == "(unallocated)"
+    assert [c["title"] for c in allocation["charts"]] == ["Allocation coverage"]
+    assert allocation["charts"][0]["tones"] == ["good", "warning"]
+
+    usage = [
+        {"Cost": 70, "ChargeType": "Usage", "PricingModel": "Reservation", "MeterCategory": "Virtual Machines"},
+        {"Cost": 30, "ChargeType": "Usage", "PricingModel": "OnDemand", "MeterCategory": "Virtual Machines"},
+        {"Cost": 50, "ChargeType": "Usage", "PricingModel": "OnDemand", "MeterCategory": "SQL Database"},
+    ]
+    single = _commit.analyze_commitments(usage_rows=usage[:2], currency="USD", as_of=_AS_OF)
+    assert "charts" not in models.build_commitment_model(single, **_context())
+    result = _commit.analyze_commitments(usage_rows=usage, currency="USD", as_of=_AS_OF)
+    coverage = models.build_commitment_model(result, **_context())["charts"][0]
+    assert coverage["labels"] == ["SQL Database", "Virtual Machines"]
+    assert coverage["series"][0]["values"] == [0.0, 70.0]
+    assert coverage["series"][1]["values"] == [50.0, 30.0]
+    assert coverage["stacked"] is True
+    assert [s["label"] for s in coverage["series"]] == ["Covered", "On-demand"]

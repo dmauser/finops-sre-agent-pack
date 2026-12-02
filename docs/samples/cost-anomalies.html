@@ -11,80 +11,133 @@ img-src 'self' data: blob: https:;
 connect-src 'self';">
 <title>FinOps: Cost Anomalies</title>
 <style nonce="sample">
-:root { color-scheme: light; font-family: "Segoe UI","Segoe UI Web (West European)",-apple-system,BlinkMacSystemFont,Roboto,"Helvetica Neue",sans-serif; color:#242424; background:#f5f5f5; font-size:15px; line-height:1.45; }
+:root { color-scheme: light; font-family: "Segoe UI Variable Text","Segoe UI","Segoe UI Web (West European)",-apple-system,BlinkMacSystemFont,Roboto,"Helvetica Neue",sans-serif; color:#1f2328; background:#f4f6f9; font-size:14.5px; line-height:1.45; }
 * { box-sizing:border-box; }
-body { margin:0; padding:24px; }
-main { max-width:1240px; margin:0 auto; }
+body { margin:0; }
+main { max-width:1280px; margin:0 auto; padding:20px 24px 28px; }
 h1,h2,p { margin-top:0; }
-.hero { background:linear-gradient(120deg,#0c3b5e 0%,#0f6cbd 100%); color:#fff; border-radius:10px; padding:24px 28px; margin-bottom:16px; }
-.eyebrow { font-size:.78rem; font-weight:600; letter-spacing:.06em; text-transform:uppercase; opacity:.92; margin-bottom:6px; }
-.hero h1 { font-size:1.9rem; font-weight:600; margin-bottom:6px; }
-.hero .subtitle { color:#fff; max-width:860px; margin-bottom:14px; }
-.meta { display:flex; flex-wrap:wrap; gap:8px 18px; align-items:center; font-size:.86rem; }
-.meta-item { color:#fff; }
-.chips { display:flex; flex-wrap:wrap; gap:6px; margin-top:12px; }
-.chip { display:inline-block; padding:3px 10px; border-radius:999px; font-size:.8rem; font-weight:600; background:#fff; }
-.chip.good { color:#0e700e; } .chip.warning { color:#8a3707; } .chip.critical { color:#b10e1c; } .chip.neutral { color:#5c5c5c; }
-.banner { border-radius:8px; padding:12px 16px; margin-bottom:16px; border:1px solid; border-left-width:4px; }
-.banner.partial { background:#fff9f5; border-color:#f4bfab; border-left-color:#8a3707; color:#242424; }
+.topbar { background:#0a2540; color:#fff; font-size:.84rem; }
+.topbar-inner { max-width:1280px; margin:0 auto; padding:9px 24px; display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
+.brand-mark { width:14px; height:14px; border-radius:3px; background:linear-gradient(135deg,#50e6ff 0%,#0f6cbd 100%); flex:none; }
+.product { font-weight:600; }
+.topbar .divider { width:1px; height:14px; background:rgba(255,255,255,.35); }
+.topbar .refreshed { margin-left:auto; color:#fff; }
+.masthead { display:flex; justify-content:space-between; align-items:flex-end; gap:16px 28px; flex-wrap:wrap; padding:6px 0 16px; border-bottom:1px solid #dde1e6; margin-bottom:16px; }
+.masthead h1 { font-size:1.75rem; font-weight:600; letter-spacing:-.01em; color:#0a2540; margin-bottom:4px; }
+.masthead .subtitle { color:#57606a; max-width:760px; margin-bottom:0; }
+.masthead-side { display:flex; flex-direction:column; align-items:flex-end; gap:8px; }
+.scope { color:#57606a; font-size:.84rem; }
+.scope strong { color:#1f2328; font-weight:600; }
+.chips { display:flex; flex-wrap:wrap; justify-content:flex-end; gap:6px; }
+.chip { display:inline-block; padding:2px 10px; border-radius:999px; font-size:.78rem; font-weight:600; border:1px solid; background:#fff; }
+.chip.good { color:#0e700e; border-color:#9fd89f; background:#f1faf1; }
+.chip.warning { color:#8a3707; border-color:#f4bfab; background:#fff9f5; }
+.chip.critical { color:#b10e1c; border-color:#eeacb2; background:#fdf3f4; }
+.chip.neutral { color:#57606a; border-color:#dde1e6; }
+.banner { border-radius:6px; padding:11px 16px; margin-bottom:16px; border:1px solid #f4bfab; border-left:4px solid #8a3707; background:#fff9f5; color:#1f2328; }
 .banner strong { color:#8a3707; }
-.card { background:#fff; border:1px solid #e0e0e0; border-radius:8px; box-shadow:0 1px 2px rgba(0,0,0,.06); padding:20px 22px; margin-bottom:16px; }
-.section-head { display:flex; align-items:baseline; justify-content:space-between; gap:12px; }
-h2 { font-size:1.15rem; font-weight:600; margin-bottom:6px; color:#242424; }
-.count { color:#5c5c5c; font-size:.8rem; white-space:nowrap; }
-.section-description { color:#5c5c5c; font-size:.9rem; margin-bottom:12px; }
-.metrics { display:grid; grid-template-columns:repeat(auto-fit,minmax(190px,1fr)); gap:12px; margin-bottom:16px; }
-.metric { background:#fff; border:1px solid #e0e0e0; border-left:4px solid #c8c8c8; border-radius:8px; padding:14px 16px; box-shadow:0 1px 2px rgba(0,0,0,.06); }
-.metric.good { border-left-color:#0e700e; background:#f1faf1; }
-.metric.warning { border-left-color:#8a3707; background:#fff9f5; }
-.metric.critical { border-left-color:#b10e1c; background:#fdf3f4; }
-.metric-label { color:#5c5c5c; font-size:.84rem; font-weight:600; display:flex; justify-content:space-between; gap:8px; }
-.metric-value { font-size:1.7rem; font-weight:700; margin:4px 0 2px; color:#242424; font-variant-numeric:tabular-nums; }
-.metric-detail { color:#5c5c5c; font-size:.82rem; }
-.tone-label { font-size:.7rem; text-transform:uppercase; letter-spacing:.05em; }
-.metric.good .tone-label { color:#0e700e; } .metric.warning .tone-label { color:#8a3707; } .metric.critical .tone-label { color:#b10e1c; }
-.notes { background:#ebf3fc; border:1px solid #b4d6fa; border-radius:8px; padding:12px 16px; margin-bottom:16px; }
+.kpis { display:grid; grid-template-columns:repeat(auto-fit,minmax(200px,1fr)); gap:1px; background:#dde1e6; border:1px solid #dde1e6; border-radius:8px; overflow:hidden; margin-bottom:16px; }
+.metric { background:#fff; padding:14px 18px 12px; box-shadow:inset 0 3px 0 transparent; display:flex; flex-direction:column; min-width:0; }
+.metric.good { box-shadow:inset 0 3px 0 #0e700e; }
+.metric.warning { box-shadow:inset 0 3px 0 #8a3707; }
+.metric.critical { box-shadow:inset 0 3px 0 #b10e1c; }
+.metric-label { color:#57606a; font-size:.82rem; font-weight:600; display:flex; justify-content:space-between; align-items:baseline; gap:8px; }
+.metric-value { font-size:2rem; font-weight:600; line-height:1.15; letter-spacing:-.02em; margin:6px 0 2px; color:#0a2540; font-variant-numeric:tabular-nums; overflow-wrap:anywhere; }
+.metric-delta { font-size:.82rem; font-weight:600; font-variant-numeric:tabular-nums; }
+.metric-delta.good { color:#0e700e; } .metric-delta.warning { color:#8a3707; } .metric-delta.critical { color:#b10e1c; } .metric-delta.neutral { color:#57606a; }
+.metric-detail { color:#57606a; font-size:.8rem; }
+.tone-label { font-size:.72rem; font-weight:700; padding:0 6px; border-radius:4px; }
+.metric.good .tone-label { color:#0e700e; background:#f1faf1; } .metric.warning .tone-label { color:#8a3707; background:#fff9f5; } .metric.critical .tone-label { color:#b10e1c; background:#fdf3f4; }
+.spark { display:block; width:100%; height:30px; margin-top:auto; padding-top:8px; overflow:visible; }
+.spark-line { fill:none; stroke:#0f6cbd; stroke-width:1.6; vector-effect:non-scaling-stroke; stroke-linejoin:round; }
+.spark-area { fill:#ebf3fc; stroke:none; }
+.spark.critical .spark-line { stroke:#b10e1c; } .spark.critical .spark-area { fill:#fdf3f4; }
+.spark.warning .spark-line { stroke:#8a3707; } .spark.warning .spark-area { fill:#fff9f5; }
+.spark.good .spark-line { stroke:#0e700e; } .spark.good .spark-area { fill:#f1faf1; }
+.kpi-empty { margin-bottom:16px; }
+.notes { background:#ebf3fc; border:1px solid #b4d6fa; border-radius:6px; padding:10px 16px; margin-bottom:16px; }
 .notes summary { cursor:pointer; font-weight:600; color:#0c3b5e; }
-.notes .hint { font-weight:400; color:#5c5c5c; font-size:.86rem; }
-.notes ul { margin:10px 0 0; padding-left:20px; font-size:.88rem; } .notes li { margin-bottom:6px; }
-.table-wrap { overflow-x:auto; border:1px solid #e0e0e0; border-radius:6px; }
-table { width:100%; border-collapse:collapse; font-size:.88rem; }
-th,td { padding:8px 12px; text-align:left; border-bottom:1px solid #ededed; vertical-align:top; }
-thead th { position:sticky; top:0; background:#fafafa; color:#5c5c5c; font-size:.76rem; font-weight:600; text-transform:uppercase; letter-spacing:.03em; border-bottom:1px solid #e0e0e0; }
-tbody tr:nth-child(even) { background:#fcfcfc; } tbody tr:hover { background:#ebf3fc; }
+.notes .hint { font-weight:400; color:#57606a; font-size:.86rem; }
+.notes ul { margin:10px 0 2px; padding-left:20px; font-size:.88rem; columns:2 380px; column-gap:32px; } .notes li { margin-bottom:6px; break-inside:avoid; }
+.grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:16px; margin-bottom:16px; }
+.grid > .full { grid-column:1 / -1; }
+.card { background:#fff; border:1px solid #dde1e6; border-radius:8px; min-width:0; display:flex; flex-direction:column; }
+.card-head { display:flex; align-items:baseline; justify-content:space-between; gap:12px; padding:12px 18px 0; }
+h2 { font-size:1.02rem; font-weight:600; margin-bottom:2px; color:#0a2540; }
+.count { color:#57606a; font-size:.78rem; white-space:nowrap; font-variant-numeric:tabular-nums; }
+.section-description { color:#57606a; font-size:.86rem; margin:0; padding:0 18px; }
+.card-body { padding:12px 18px 16px; flex:1; }
+.card > .empty { padding:12px 18px 16px; }
+.table-wrap { overflow-x:auto; margin:0 -18px -16px; border-top:1px solid #eef0f3; }
+table { width:100%; border-collapse:collapse; font-size:.86rem; }
+th,td { padding:7px 12px; text-align:left; border-bottom:1px solid #eef0f3; vertical-align:top; }
+th:first-child,td:first-child { padding-left:18px; } th:last-child,td:last-child { padding-right:18px; }
+thead th { position:sticky; top:0; background:#f8f9fb; color:#57606a; font-size:.78rem; font-weight:600; border-bottom:1px solid #dde1e6; white-space:nowrap; }
+tbody tr:hover { background:#ebf3fc; }
 tbody tr:last-child td { border-bottom:none; }
+tfoot th,tfoot td { border-top:2px solid #dde1e6; border-bottom:none; font-weight:700; color:#0a2540; background:#f8f9fb; }
 th.num,td.num { text-align:right; white-space:nowrap; font-variant-numeric:tabular-nums; }
-.badge { display:inline-block; padding:1px 8px; border-radius:999px; font-size:.76rem; font-weight:600; white-space:nowrap; border:1px solid; }
+td.has-bar { min-width:150px; }
+.bar-wrap { display:flex; align-items:center; justify-content:flex-end; gap:10px; }
+.cell-track { flex:0 0 64px; height:8px; border-radius:4px; background:#eef0f3; box-shadow:inset 0 0 0 1px #dde1e6; overflow:hidden; display:flex; justify-content:flex-start; }
+.cell-bar { display:block; height:100%; min-width:2px; background:#0f6cbd; border-radius:4px; }
+.cell-value { min-width:0; }
+.badge { display:inline-block; padding:1px 8px; border-radius:999px; font-size:.75rem; font-weight:600; white-space:nowrap; border:1px solid; }
 .badge.good { color:#0e700e; background:#f1faf1; border-color:#9fd89f; }
 .badge.warning { color:#8a3707; background:#fff9f5; border-color:#f4bfab; }
 .badge.critical { color:#b10e1c; background:#fdf3f4; border-color:#eeacb2; }
-.badge.neutral { color:#5c5c5c; background:#f5f5f5; border-color:#e0e0e0; }
+.badge.neutral { color:#57606a; background:#f4f6f9; border-color:#dde1e6; }
 td.rid details summary { cursor:pointer; list-style:none; }
 td.rid summary::-webkit-details-marker { display:none; }
 .rid-name { display:block; font-weight:600; color:#0c3b5e; }
-.rid-meta { display:block; color:#5c5c5c; font-size:.78rem; }
-td.rid code { display:block; margin-top:4px; font-size:.75rem; color:#5c5c5c; overflow-wrap:anywhere; }
-.more-rows { margin-top:10px; } .more-rows > summary { cursor:pointer; color:#0f6cbd; font-weight:600; font-size:.88rem; margin-bottom:8px; }
-.chart-wrap { height:320px; position:relative; }
-.empty { color:#5c5c5c; font-style:italic; margin-bottom:0; }
+.rid-meta { display:block; color:#57606a; font-size:.76rem; }
+td.rid code { display:block; margin-top:4px; font-size:.74rem; color:#57606a; overflow-wrap:anywhere; }
+.more-rows { border-top:1px solid #eef0f3; margin:16px -18px -16px; } .more-rows > summary { cursor:pointer; color:#0f6cbd; font-weight:600; font-size:.86rem; padding:9px 18px; }
+.more-rows .table-wrap { margin:0; }
+.chart-wrap { height:300px; position:relative; }
+.grid > .half .chart-wrap { height:260px; }
+.donut { display:grid; grid-template-columns:minmax(180px,240px) minmax(0,1fr); gap:20px; align-items:center; }
+.donut .chart-wrap { height:220px; }
+.legend { list-style:none; margin:0; padding:0; font-size:.85rem; }
+.legend li { display:grid; grid-template-columns:12px minmax(0,1fr) auto 52px; gap:8px; align-items:center; padding:5px 0; border-bottom:1px solid #eef0f3; }
+.legend li:last-child { border-bottom:none; }
+.swatch { width:12px; height:12px; border-radius:3px; }
+.legend-label { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.legend-value { font-weight:600; font-variant-numeric:tabular-nums; text-align:right; }
+.legend-share { color:#57606a; font-variant-numeric:tabular-nums; text-align:right; }
+.empty { color:#57606a; font-style:italic; margin-bottom:0; }
 code,td.long { overflow-wrap:anywhere; }
 code { font-family:Consolas,"Cascadia Mono",monospace; }
-.provenance { color:#5c5c5c; font-size:.84rem; }
-.provenance h2 { font-size:1rem; }
-.provenance ul { margin:0 0 10px; padding-left:20px; }
-.provenance p { margin-bottom:0; }
+.provenance { color:#57606a; font-size:.82rem; border-top:1px solid #dde1e6; padding-top:14px; margin-top:8px; display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:6px 28px; }
+.provenance h2 { font-size:.9rem; color:#1f2328; grid-column:1 / -1; }
+.provenance ul { margin:0; padding-left:18px; }
+.provenance p { margin:0; }
+@media (min-width:861px) { .kpis-1 { grid-template-columns:repeat(1,minmax(0,1fr)); } }
+@media (min-width:861px) { .kpis-2 { grid-template-columns:repeat(2,minmax(0,1fr)); } }
+@media (min-width:861px) { .kpis-3 { grid-template-columns:repeat(3,minmax(0,1fr)); } }
+@media (min-width:861px) { .kpis-4 { grid-template-columns:repeat(4,minmax(0,1fr)); } }
+@media (min-width:861px) { .kpis-5 { grid-template-columns:repeat(5,minmax(0,1fr)); } }
+@media (min-width:861px) { .kpis-6 { grid-template-columns:repeat(6,minmax(0,1fr)); } }
+@media (max-width:860px) {
+  .grid { grid-template-columns:minmax(0,1fr); } .grid > .half { grid-column:1 / -1; }
+  .masthead-side { align-items:flex-start; } .chips { justify-content:flex-start; }
+  .provenance { grid-template-columns:minmax(0,1fr); }
+}
 @media (max-width:640px) {
-  body { padding:10px; } .hero { padding:18px; } .hero h1 { font-size:1.45rem; } .card { padding:14px; }
-  .metrics { grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; }
-  .metric { padding:10px 12px; } .metric-value { font-size:1.3rem; }
-  th,td { padding:7px 8px; }
-  table { min-width:680px; } td.long,td.rid { min-width:180px; }
-  .chart-wrap { height:260px; }
+  main { padding:12px 10px 20px; } .topbar-inner { padding:8px 10px; } .masthead h1 { font-size:1.4rem; }
+  .kpis { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .metric { padding:10px 12px; } .metric-value { font-size:1.35rem; }
+  .card-head { padding:10px 12px 0; } .section-description { padding:0 12px; } .card-body { padding:10px 12px 12px; }
+  .table-wrap { margin:0 -12px -12px; } .more-rows { margin:12px -12px -12px; }
+  th,td { padding:7px 8px; } th:first-child,td:first-child { padding-left:12px; }
+  table { min-width:640px; } td.long,td.rid { min-width:180px; }
+  .chart-wrap { height:240px; }
+  .donut { grid-template-columns:minmax(0,1fr); }
 }
 @media print {
-  body { padding:0; background:#fff; } :root { background:#fff; }
-  .hero,.metric,.badge,.chip { -webkit-print-color-adjust:exact; print-color-adjust:exact; }
-  .card,.metric { box-shadow:none; break-inside:avoid; }
+  :root,body { background:#fff; }
+  .topbar,.metric,.badge,.chip,.cell-bar,.spark { -webkit-print-color-adjust:exact; print-color-adjust:exact; }
+  .card,.metric { break-inside:avoid; }
   details::details-content { content-visibility:visible; display:block; }
   .more-rows > summary,td.rid summary::after { display:none; }
   thead th { position:static; }
@@ -93,127 +146,187 @@ code { font-family:Consolas,"Cascadia Mono",monospace; }
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js" integrity="sha384-vsrfeLOOY6KuIYKDlmVH5UiBmgIdB1oEf7p01YgWHuqmOHfZr374+odEv96n9tNC" crossorigin="anonymous"></script>
 </head>
 <body>
+<div class="topbar"><div class="topbar-inner"><span class="brand-mark" aria-hidden="true"></span><span class="product">Azure FinOps</span><span class="divider" aria-hidden="true"></span><span>Live Report</span><span class="refreshed">Last refreshed: 2026-10-23 15:00 UTC</span></div></div>
 <main>
-<header class="hero"><div class="eyebrow">Azure FinOps · Live Report</div><h1>FinOps: Cost Anomalies</h1><p class="subtitle">Daily anomaly scan of the last complete day; the newest day is still settling and is excluded. Sample data (fictional).</p><div class="meta"><span class="meta-item refreshed">Last refreshed: 2026-10-23 15:00 UTC</span><span class="meta-item">Subscription 00000000-0000-0000-0000-000000000000</span></div><div class="chips"><span class="chip good">Complete data</span><span class="chip critical">1 needs action</span><span class="chip warning">1 to watch</span></div></header>
+<header class="masthead"><div class="masthead-main"><h1>FinOps: Cost Anomalies</h1><p class="subtitle">Daily anomaly scan of the last complete day; the newest day is still settling and is excluded. Sample data (fictional).</p></div><div class="masthead-side"><div class="chips"><span class="chip good">Complete data</span><span class="chip critical">1 needs action</span><span class="chip warning">1 to watch</span></div><div class="scope">Scope: <strong>Subscription 00000000-0000-0000-0000-000000000000</strong></div></div></header>
 
-<div class="metrics"><article class="metric neutral"><div class="metric-label">Day analyzed</div><div class="metric-value">2026-10-22</div><div class="metric-detail">Last complete billing day</div></article><article class="metric critical"><div class="metric-label">Spikes and new spend<span class="tone-label">Action</span></div><div class="metric-value">3</div><div class="metric-detail">Per dimension; one change can appear several times</div></article><article class="metric warning"><div class="metric-label">Largest increase<span class="tone-label">Watch</span></div><div class="metric-value">$1,459.24</div><div class="metric-detail">Impact vs baseline or last week</div></article><article class="metric neutral"><div class="metric-label">Drops</div><div class="metric-value">0</div><div class="metric-detail">Savings win or outage — verify</div></article><article class="metric neutral"><div class="metric-label">Sustained</div><div class="metric-value">0</div><div class="metric-detail">Elevated for 3 complete days</div></article><article class="metric neutral"><div class="metric-label">Credits and refunds</div><div class="metric-value">$0.00</div><div class="metric-detail">Excluded from detection</div></article></div>
-<section class="card chart-card"><h2>Daily spend</h2><div class="chart-wrap"><canvas id="finops-chart" role="img" aria-label="Daily spend"></canvas></div></section>
+<section class="kpis kpis-3" aria-label="Headline metrics"><article class="metric neutral"><div class="metric-label"><span>Day analyzed</span></div><div class="metric-value">2026-10-22</div><div class="metric-detail">Last complete billing day</div></article><article class="metric critical"><div class="metric-label"><span>Spikes and new spend</span><span class="tone-label">Action</span></div><div class="metric-value">3</div><div class="metric-detail">Per dimension; one change can appear several times</div></article><article class="metric warning"><div class="metric-label"><span>Largest increase</span><span class="tone-label">Watch</span></div><div class="metric-value">$1,459.24</div><div class="metric-detail">Impact vs baseline or last week</div></article><article class="metric neutral"><div class="metric-label"><span>Drops</span></div><div class="metric-value">0</div><div class="metric-detail">Savings win or outage — verify</div></article><article class="metric neutral"><div class="metric-label"><span>Sustained</span></div><div class="metric-value">0</div><div class="metric-detail">Elevated for 3 complete days</div></article><article class="metric neutral"><div class="metric-label"><span>Credits and refunds</span></div><div class="metric-value">$0.00</div><div class="metric-detail">Excluded from detection</div></article></section>
 
-<section class="card"><div class="section-head"><h2>Anomalies</h2><span class="count">3 rows</span></div><p class="section-description">Ranked by dollar impact. Causes are correlated evidence, not proof; the same change can surface by meter, resource group, and resource.</p><div class="table-wrap"><table><thead><tr><th scope="col">Kind</th><th scope="col">Dimension</th><th scope="col">Value</th><th scope="col" class="num">Day cost</th><th scope="col" class="num">Baseline</th><th scope="col" class="num">vs baseline</th><th scope="col" class="num">vs last week</th><th scope="col" class="num">Impact</th><th scope="col">Sustained</th><th scope="col">Candidate cause</th></tr></thead><tbody><tr><td>spike</td><td>meterCategory</td><td>Azure OpenAI</td><td class="num">$1,632.72</td><td class="num">$178.08</td><td class="num">+$1,454.64</td><td class="num">+$1,459.24</td><td class="num">$1,459.24</td><td>no</td><td>No correlated change found</td></tr><tr><td>spike</td><td>resourceGroup</td><td>rg-ai-prod</td><td class="num">$1,632.72</td><td class="num">$178.08</td><td class="num">+$1,454.64</td><td class="num">+$1,459.24</td><td class="num">$1,459.24</td><td>no</td><td>No correlated change found</td></tr><tr><td>spike</td><td>resourceId</td><td>aoai-contoso-eus (rg-ai-prod)</td><td class="num">$1,632.72</td><td class="num">$178.08</td><td class="num">+$1,454.64</td><td class="num">+$1,459.24</td><td class="num">$1,459.24</td><td>no</td><td>No correlated change found</td></tr></tbody></table></div></section><section class="card"><div class="section-head"><h2>Credits and refunds</h2></div><p class="section-description">Negative-cost rows reported separately so they do not look like drops.</p><p class="empty">No credits or refunds in the analyzed window.</p></section><section class="card"><div class="section-head"><h2>Scope coverage</h2><span class="count">1 row</span></div><p class="section-description">Included, excluded, and unattributed results by managed scope.</p><div class="table-wrap"><table><thead><tr><th scope="col">Scope</th><th scope="col">Status</th><th scope="col" class="num">Included</th><th scope="col" class="num">Excluded</th><th scope="col" class="num">Unattributed</th><th scope="col" class="num">Cost</th><th scope="col">Detail</th></tr></thead><tbody><tr><td class="long">/subscriptions/00000000-0000-0000-0000-000000000000</td><td><span class="badge good">complete</span></td><td class="num">1840</td><td class="num">0</td><td class="num">12</td><td class="num">$42,093.65</td><td>Contoso Production (sample data)</td></tr></tbody></table></div></section>
-<footer class="card provenance"><h2>Managed scope and provenance</h2><ul><li><code>/subscriptions/00000000-0000-0000-0000-000000000000</code></li></ul><p>Static snapshot generated deterministically by the FinOps SRE Agent pack. Figures refresh only when the scheduled task runs again; last refreshed 2026-10-23 15:00 UTC.</p></footer>
+<div class="grid charts"><section class="card chart-card full"><div class="card-head"><h2>Daily spend</h2></div><div class="card-body"><div class="chart-wrap"><canvas id="finops-chart" role="img" aria-label="Daily spend"></canvas></div></div></section><section class="card chart-card full"><div class="card-head"><h2>Largest anomalies</h2></div><p class="section-description">Red bars are spikes or new spend; green bars are drops to verify.</p><div class="card-body"><div class="chart-wrap"><canvas id="finops-chart-2" role="img" aria-label="Largest anomalies"></canvas></div></div></section></div>
+<div class="grid sections"><section class="card full"><div class="card-head"><h2>Anomalies</h2><span class="count">3 rows</span></div><p class="section-description">Ranked by dollar impact. Causes are correlated evidence, not proof; the same change can surface by meter, resource group, and resource.</p><div class="card-body"><div class="table-wrap"><table><thead><tr><th scope="col">Kind</th><th scope="col">Dimension</th><th scope="col">Value</th><th scope="col" class="num">Day cost</th><th scope="col" class="num">Baseline</th><th scope="col" class="num">vs baseline</th><th scope="col" class="num">vs last week</th><th scope="col" class="num">Impact</th><th scope="col">Sustained</th><th scope="col">Candidate cause</th></tr></thead><tbody><tr><td>spike</td><td>meterCategory</td><td>Azure OpenAI</td><td class="num">$1,632.72</td><td class="num">$178.08</td><td class="num">+$1,454.64</td><td class="num">+$1,459.24</td><td class="num has-bar"><div class="bar-wrap"><span class="cell-track" aria-hidden="true"><span class="cell-bar" style="width:100.0%"></span></span><span class="cell-value">$1,459.24</span></div></td><td>no</td><td>No correlated change found</td></tr><tr><td>spike</td><td>resourceGroup</td><td>rg-ai-prod</td><td class="num">$1,632.72</td><td class="num">$178.08</td><td class="num">+$1,454.64</td><td class="num">+$1,459.24</td><td class="num has-bar"><div class="bar-wrap"><span class="cell-track" aria-hidden="true"><span class="cell-bar" style="width:100.0%"></span></span><span class="cell-value">$1,459.24</span></div></td><td>no</td><td>No correlated change found</td></tr><tr><td>spike</td><td>resourceId</td><td>aoai-contoso-eus (rg-ai-prod)</td><td class="num">$1,632.72</td><td class="num">$178.08</td><td class="num">+$1,454.64</td><td class="num">+$1,459.24</td><td class="num has-bar"><div class="bar-wrap"><span class="cell-track" aria-hidden="true"><span class="cell-bar" style="width:100.0%"></span></span><span class="cell-value">$1,459.24</span></div></td><td>no</td><td>No correlated change found</td></tr></tbody></table></div></div></section><section class="card full"><div class="card-head"><h2>Credits and refunds</h2></div><p class="section-description">Negative-cost rows reported separately so they do not look like drops.</p><div class="card-body"><p class="empty">No credits or refunds in the analyzed window.</p></div></section><section class="card full"><div class="card-head"><h2>Scope coverage</h2><span class="count">1 row</span></div><p class="section-description">Included, excluded, and unattributed results by managed scope.</p><div class="card-body"><div class="table-wrap"><table><thead><tr><th scope="col">Scope</th><th scope="col">Status</th><th scope="col" class="num">Included</th><th scope="col" class="num">Excluded</th><th scope="col" class="num">Unattributed</th><th scope="col" class="num">Cost</th><th scope="col">Detail</th></tr></thead><tbody><tr><td class="long">/subscriptions/00000000-0000-0000-0000-000000000000</td><td><span class="badge good">complete</span></td><td class="num">1840</td><td class="num">0</td><td class="num">12</td><td class="num">$42,093.65</td><td>Contoso Production (sample data)</td></tr></tbody></table></div></div></section></div>
+<footer class="provenance"><h2>Managed scope and provenance</h2><ul><li><code>/subscriptions/00000000-0000-0000-0000-000000000000</code></li></ul><p>Static snapshot generated deterministically by the FinOps SRE Agent pack. Figures refresh only when the scheduled task runs again; last refreshed 2026-10-23 15:00 UTC.</p></footer>
 </main>
 
 <script nonce="sample">
-const chartData = {"type":"line","label":"Daily cost (USD)","labels":["2026-09-22","2026-09-23","2026-09-24","2026-09-25","2026-09-26","2026-09-27","2026-09-28","2026-09-29","2026-09-30","2026-10-01","2026-10-02","2026-10-03","2026-10-04","2026-10-05","2026-10-06","2026-10-07","2026-10-08","2026-10-09","2026-10-10","2026-10-11","2026-10-12","2026-10-13","2026-10-14","2026-10-15","2026-10-16","2026-10-17","2026-10-18","2026-10-19","2026-10-20","2026-10-21","2026-10-22","2026-10-23"],"values":[730.0,748.43,749.92,733.09,713.43,709.0,723.88,744.39,751.66,739.03,718.08,708.1,718.25,739.2,751.69,744.24,723.7,708.95,713.55,733.28,750.0,748.32,729.81,711.47,710.16,727.1,746.7,750.95,735.94,715.47,2168.36,721.15],"tones":null,"format":"currency","horizontal":false,"reference":null,"referenceLabel":"","palette":{"brand":"#0f6cbd","good":"#0e700e","warning":"#da3b01","critical":"#b10e1c","neutral":"#8a8886","grid":"#ededed","text":"#5c5c5c"}};
-const chartCanvas = document.getElementById('finops-chart');
-if (chartCanvas && window.Chart) {
-  const p = chartData.palette;
-  const fmt = (v) => {
+(function () {
+  const report = {"palette":{"brand":"#0f6cbd","ink":"#0a2540","good":"#0e700e","warning":"#da3b01","critical":"#b10e1c","neutral":"#8a8886","grid":"#eef0f3","text":"#57606a"},"series":["#0f6cbd","#5c2e91","#038387","#ca5010","#4f6bed","#8764b8","#00b7c3","#c239b3"],"charts":[{"id":"finops-chart","type":"line","label":"Daily cost (USD)","labels":["2026-09-22","2026-09-23","2026-09-24","2026-09-25","2026-09-26","2026-09-27","2026-09-28","2026-09-29","2026-09-30","2026-10-01","2026-10-02","2026-10-03","2026-10-04","2026-10-05","2026-10-06","2026-10-07","2026-10-08","2026-10-09","2026-10-10","2026-10-11","2026-10-12","2026-10-13","2026-10-14","2026-10-15","2026-10-16","2026-10-17","2026-10-18","2026-10-19","2026-10-20","2026-10-21","2026-10-22","2026-10-23"],"values":[730.0,748.43,749.92,733.09,713.43,709.0,723.88,744.39,751.66,739.03,718.08,708.1,718.25,739.2,751.69,744.24,723.7,708.95,713.55,733.28,750.0,748.32,729.81,711.47,710.16,727.1,746.7,750.95,735.94,715.47,2168.36,721.15],"series":null,"stacked":false,"tones":null,"format":"currency","horizontal":false,"showValues":false,"reference":null,"referenceLabel":"","centerLabel":"","centerValue":""},{"id":"finops-chart-2","type":"bar","label":"Impact (USD)","labels":["Azure OpenAI \u00b7 spike","rg-ai-prod \u00b7 spike","aoai-contoso-eus \u00b7 spike"],"values":[1459.24,1459.24,1459.24],"series":null,"stacked":false,"tones":["critical","critical","critical"],"format":"currency","horizontal":true,"showValues":true,"reference":null,"referenceLabel":"","centerLabel":"","centerValue":""}]};
+  if (!window.Chart) return;
+  const p = report.palette;
+  const series = report.series;
+  Chart.defaults.font.family = '"Segoe UI", -apple-system, BlinkMacSystemFont, Roboto, sans-serif';
+  Chart.defaults.color = p.text;
+  const formatter = (format) => (v) => {
     const n = Number(v);
-    if (chartData.format === 'currency') {
-      return '$' + n.toLocaleString('en-US', {maximumFractionDigits: Math.abs(n) < 10 ? 2 : 0});
+    if (format === 'currency') {
+      const s = '$' + Math.abs(n).toLocaleString('en-US', {maximumFractionDigits: Math.abs(n) < 10 ? 2 : 0});
+      return n < 0 ? '-' + s : s;
     }
-    if (chartData.format === 'percent') { return n.toLocaleString('en-US', {maximumFractionDigits: 1}) + '%'; }
+    if (format === 'percent') { return n.toLocaleString('en-US', {maximumFractionDigits: 1}) + '%'; }
     return n.toLocaleString('en-US', {maximumFractionDigits: 2});
   };
-  const toneColor = (t) => (t && p[t]) ? p[t] : p.brand;
-  const series = ['#0f6cbd', '#5c2e91', '#038387', '#ca5010', '#4f6bed', '#8764b8', '#00b7c3', '#c239b3'];
-  let colors;
-  if (chartData.type === 'doughnut') {
-    colors = chartData.values.map((_, i) => series[i % series.length]);
-  } else if (chartData.tones) {
-    colors = chartData.tones.map(toneColor);
-  } else {
-    colors = chartData.values.map(() => p.brand);
-  }
-  const isLine = chartData.type === 'line';
-  const valueAxis = chartData.horizontal ? 'x' : 'y';
-  const scales = {};
-  if (chartData.type !== 'doughnut') {
-    const axisCommon = {grid: {color: p.grid}, ticks: {color: p.text}, border: {display: false}};
-    scales.x = Object.assign({}, axisCommon);
-    scales.y = Object.assign({}, axisCommon);
-    scales[valueAxis] = Object.assign({}, axisCommon, {beginAtZero: true, ticks: {color: p.text, callback: (v) => fmt(v)}});
-    const categoryAxis = chartData.horizontal ? 'y' : 'x';
-    scales[categoryAxis].grid = {display: false};
-    // Truncate long category labels on narrow screens; the tooltip keeps the full label.
-    scales[categoryAxis].ticks = {color: p.text, autoSkip: !chartData.horizontal, maxRotation: isLine ? 0 : 50, callback: function (value) {
-      const label = String(this.getLabelForValue(value));
-      const limit = chartCanvas.parentElement.clientWidth < 560 ? 20 : 36;
-      if (label.length <= limit) return label;
-      const tail = Math.floor((limit - 1) / 2);
-      return label.slice(0, limit - 1 - tail) + '…' + label.slice(label.length - tail);
-    }};
-    if (chartData.reference !== null) {
-      const peak = Math.max.apply(null, chartData.values.map(Number).concat([chartData.reference]));
-      scales[valueAxis].suggestedMax = peak * 1.08;
-    }
-  }
-  const referenceLine = {
-    id: 'finopsReference',
-    afterDatasetsDraw(chart) {
-      if (chartData.reference === null) return;
-      const scale = chart.scales[valueAxis];
-      const area = chart.chartArea;
-      const at = scale.getPixelForValue(chartData.reference);
-      const ctx = chart.ctx;
-      ctx.save();
-      ctx.strokeStyle = p.critical;
-      ctx.lineWidth = 2;
-      ctx.setLineDash([6, 4]);
-      ctx.beginPath();
-      if (chartData.horizontal) { ctx.moveTo(at, area.top); ctx.lineTo(at, area.bottom); }
-      else { ctx.moveTo(area.left, at); ctx.lineTo(area.right, at); }
-      ctx.stroke();
-      ctx.setLineDash([]);
-      ctx.fillStyle = p.critical;
-      ctx.font = '600 12px "Segoe UI", sans-serif';
-      const text = chartData.referenceLabel || fmt(chartData.reference);
-      if (chartData.horizontal) {
-        const fitsRight = at + 6 + ctx.measureText(text).width <= area.right;
-        ctx.textAlign = fitsRight ? 'left' : 'right';
-        ctx.fillText(text, fitsRight ? at + 6 : at - 6, area.top - 6);
-      }
-      else { ctx.textAlign = 'right'; ctx.fillText(text, area.right, at - 6); }
-      ctx.restore();
-    }
+  const toneColor = (t, fallback) => (t && p[t]) ? p[t] : fallback;
+  const alpha = (hex, a) => {
+    const n = parseInt(hex.slice(1), 16);
+    return 'rgba(' + ((n >> 16) & 255) + ',' + ((n >> 8) & 255) + ',' + (n & 255) + ',' + a + ')';
   };
-  if (chartData.horizontal) {
-    chartCanvas.parentElement.style.height = Math.max(240, chartData.labels.length * 34 + 60) + 'px';
-  }
-  new Chart(chartCanvas, {
-    type: chartData.type,
-    data: {
-      labels: chartData.labels,
-      datasets: [{
-        label: chartData.label,
-        data: chartData.values,
-        borderColor: isLine ? p.brand : colors,
-        backgroundColor: isLine ? 'rgba(15, 108, 189, 0.12)' : colors,
-        pointBackgroundColor: p.brand,
-        pointRadius: chartData.values.length > 45 ? 0 : 3,
-        fill: isLine,
-        borderWidth: isLine ? 2 : 0,
-        borderRadius: isLine ? 0 : 4,
-        maxBarThickness: 36,
-        tension: 0.25
-      }]
-    },
-    options: {
-      responsive: true,
-      maintainAspectRatio: false,
-      layout: {padding: {top: chartData.reference !== null && chartData.horizontal ? 18 : 0}},
-      animation: false,
-      indexAxis: chartData.horizontal ? 'y' : 'x',
-      scales: chartData.type === 'doughnut' ? {} : scales,
-      plugins: {
-        legend: {display: chartData.type === 'doughnut', position: 'right'},
-        tooltip: {callbacks: {label: (c) => ' ' + fmt(chartData.type === 'doughnut' ? c.parsed : (chartData.horizontal ? c.parsed.x : c.parsed.y))}}
+  report.charts.forEach((cd) => {
+    const canvas = document.getElementById(cd.id);
+    if (!canvas) return;
+    const fmt = formatter(cd.format);
+    const isLine = cd.type === 'line';
+    const isDoughnut = cd.type === 'doughnut';
+    const valueAxis = cd.horizontal ? 'x' : 'y';
+    const categoryAxis = cd.horizontal ? 'y' : 'x';
+    let datasets;
+    if (isDoughnut) {
+      datasets = [{label: cd.label, data: cd.values, borderColor: '#ffffff', borderWidth: 2, hoverOffset: 4,
+        backgroundColor: cd.values.map((_, i) => toneColor(cd.tones && cd.tones[i], series[i % series.length]))}];
+    } else if (cd.series) {
+      datasets = cd.series.map((s, i) => {
+        const c = toneColor(s.tone, series[i % series.length]);
+        return {label: s.label, data: s.values, borderColor: c,
+          backgroundColor: isLine ? alpha(c, cd.stacked ? 0.28 : 0.08) : c,
+          fill: isLine && cd.stacked, borderWidth: isLine ? 2 : 0, borderRadius: isLine ? 0 : 3,
+          pointRadius: s.values.length > 45 ? 0 : 2, maxBarThickness: 36, tension: 0.25};
+      });
+    } else {
+      const colors = cd.tones ? cd.tones.map((t) => toneColor(t, p.brand)) : cd.values.map(() => p.brand);
+      datasets = [{label: cd.label, data: cd.values,
+        borderColor: isLine ? p.brand : colors, backgroundColor: isLine ? alpha(p.brand, 0.12) : colors,
+        pointBackgroundColor: p.brand, pointRadius: cd.values.length > 45 ? 0 : 3,
+        fill: isLine, borderWidth: isLine ? 2 : 0, borderRadius: isLine ? 0 : 4, maxBarThickness: 36, tension: 0.25}];
+    }
+    const scales = {};
+    if (!isDoughnut) {
+      const axisCommon = {grid: {color: p.grid}, ticks: {color: p.text}, border: {display: false}, stacked: cd.stacked};
+      scales.x = Object.assign({}, axisCommon);
+      scales.y = Object.assign({}, axisCommon);
+      scales[valueAxis] = Object.assign({}, axisCommon, {beginAtZero: true, ticks: {color: p.text, callback: (v) => fmt(v)}});
+      scales[categoryAxis].grid = {display: false};
+      // Truncate long category labels on narrow screens; the tooltip keeps the full label.
+      scales[categoryAxis].ticks = {color: p.text, autoSkip: !cd.horizontal, maxRotation: isLine ? 0 : 50, callback: function (value) {
+        const label = String(this.getLabelForValue(value));
+        const limit = canvas.parentElement.clientWidth < 560 ? 20 : 32;
+        if (label.length <= limit) return label;
+        const tail = Math.floor((limit - 1) / 2);
+        return label.slice(0, limit - 1 - tail) + '\u2026' + label.slice(label.length - tail);
+      }};
+      if (cd.reference !== null) {
+        const peak = Math.max.apply(null, cd.values.map(Number).concat([cd.reference]));
+        scales[valueAxis].suggestedMax = peak * 1.08;
       }
-    },
-    plugins: [referenceLine]
+    }
+    const referenceLine = {
+      id: 'finopsReference',
+      afterDatasetsDraw(chart) {
+        if (cd.reference === null) return;
+        const scale = chart.scales[valueAxis];
+        const area = chart.chartArea;
+        const at = scale.getPixelForValue(cd.reference);
+        const ctx = chart.ctx;
+        ctx.save();
+        ctx.strokeStyle = p.critical;
+        ctx.lineWidth = 2;
+        ctx.setLineDash([6, 4]);
+        ctx.beginPath();
+        if (cd.horizontal) { ctx.moveTo(at, area.top); ctx.lineTo(at, area.bottom); }
+        else { ctx.moveTo(area.left, at); ctx.lineTo(area.right, at); }
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.fillStyle = p.critical;
+        ctx.font = '600 12px "Segoe UI", sans-serif';
+        const text = cd.referenceLabel || fmt(cd.reference);
+        if (cd.horizontal) {
+          const fitsRight = at + 6 + ctx.measureText(text).width <= area.right;
+          ctx.textAlign = fitsRight ? 'left' : 'right';
+          ctx.fillText(text, fitsRight ? at + 6 : at - 6, area.top - 6);
+        }
+        else { ctx.textAlign = 'right'; ctx.fillText(text, area.right, at - 6); }
+        ctx.restore();
+      }
+    };
+    const valueLabels = {
+      id: 'finopsValues',
+      afterDatasetsDraw(chart) {
+        if (!cd.showValues || isDoughnut) return;
+        const ctx = chart.ctx;
+        ctx.save();
+        ctx.fillStyle = p.ink;
+        ctx.font = '600 11px "Segoe UI", sans-serif';
+        chart.getDatasetMeta(0).data.forEach((bar, i) => {
+          const v = Number(cd.values[i]);
+          const text = fmt(v);
+          if (cd.horizontal) {
+            ctx.textBaseline = 'middle';
+            ctx.textAlign = v < 0 ? 'right' : 'left';
+            ctx.fillText(text, bar.x + (v < 0 ? -6 : 6), bar.y);
+          } else {
+            ctx.textBaseline = 'bottom';
+            ctx.textAlign = 'center';
+            ctx.fillText(text, bar.x, bar.y - 4);
+          }
+        });
+        ctx.restore();
+      }
+    };
+    const centerText = {
+      id: 'finopsCenter',
+      afterDatasetsDraw(chart) {
+        if (!isDoughnut || !cd.centerValue) return;
+        const meta = chart.getDatasetMeta(0).data[0];
+        if (!meta) return;
+        const ctx = chart.ctx;
+        ctx.save();
+        ctx.textAlign = 'center';
+        ctx.fillStyle = p.ink;
+        ctx.font = '600 20px "Segoe UI", sans-serif';
+        ctx.textBaseline = cd.centerLabel ? 'bottom' : 'middle';
+        ctx.fillText(cd.centerValue, meta.x, meta.y + (cd.centerLabel ? 4 : 0));
+        if (cd.centerLabel) {
+          ctx.fillStyle = p.text;
+          ctx.font = '12px "Segoe UI", sans-serif';
+          ctx.textBaseline = 'top';
+          ctx.fillText(cd.centerLabel, meta.x, meta.y + 8);
+        }
+        ctx.restore();
+      }
+    };
+    if (cd.horizontal) {
+      canvas.parentElement.style.height = Math.max(200, cd.labels.length * 30 + 50) + 'px';
+    }
+    const padding = {top: (cd.reference !== null && cd.horizontal) || (cd.showValues && !cd.horizontal) ? 18 : 0,
+      right: cd.showValues && cd.horizontal ? 64 : 0};
+    new Chart(canvas, {
+      type: cd.type,
+      data: {labels: cd.labels, datasets: datasets},
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        layout: {padding: padding},
+        animation: false,
+        cutout: isDoughnut ? '68%' : undefined,
+        indexAxis: cd.horizontal ? 'y' : 'x',
+        scales: isDoughnut ? {} : scales,
+        plugins: {
+          legend: {display: Boolean(cd.series), position: 'top', align: 'end', labels: {boxWidth: 10, boxHeight: 10}},
+          tooltip: {callbacks: {label: (c) => ' ' + (cd.series ? c.dataset.label + ': ' : '') +
+            fmt(isDoughnut ? c.parsed : (cd.horizontal ? c.parsed.x : c.parsed.y))}}
+        }
+      },
+      plugins: [referenceLine, valueLabels, centerText]
+    });
   });
-}
+})();
 </script>
 </body>
 </html>

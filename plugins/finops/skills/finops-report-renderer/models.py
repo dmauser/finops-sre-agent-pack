@@ -297,11 +297,11 @@ def _context(
     }
 
 
-def _model(title, description, context, metrics, chart, sections):
+def _model(title, description, context, metrics, chart, sections, charts=None):
     coverage = context["coverageSection"]
     if coverage:
         sections = list(sections) + [coverage]
-    return {
+    model = {
         "title": title,
         "description": description,
         "refreshedAt": context["refreshedAt"],
@@ -312,6 +312,82 @@ def _model(title, description, context, metrics, chart, sections):
         "chart": chart,
         "sections": sections,
     }
+    if charts:
+        model["charts"] = charts
+    return model
+
+
+def _share_chart(label, items, *, title=None, center_label="Total", center_value=None, top=5):
+    """Doughnut of (name, Decimal) items: the ``top`` largest positive slices plus "Other"."""
+
+    positive = [(name, value) for name, value in items if value is not None and value > 0]
+    if len(positive) < 2:
+        return None
+    head = positive[:top]
+    rest = sum((value for _, value in positive[top:]), Decimal(0))
+    if rest > 0:
+        head = head + [(f"Other ({len(positive) - top})", rest)]
+    chart = {
+        "type": "doughnut",
+        "label": label,
+        "labels": [name for name, _ in head],
+        "values": [_chart_number(value) for _, value in head],
+        "centerLabel": center_label,
+    }
+    if title:
+        chart["title"] = title
+    if center_value:
+        chart["centerValue"] = center_value
+    return chart
+
+
+def _ranked_bar(label, items, *, title=None, top=10, tone=None, description=None):
+    """Horizontal ranked bar of (name, Decimal) items, largest first."""
+
+    rows = [(name, value) for name, value in items if value is not None][:top]
+    if len(rows) < 2:
+        return None
+    chart = {
+        "type": "bar",
+        "label": label,
+        "labels": [name for name, _ in rows],
+        "values": [_chart_number(value) for _, value in rows],
+        "orientation": "horizontal",
+    }
+    if title:
+        chart["title"] = title
+    if description:
+        chart["description"] = description
+    if tone:
+        chart["tones"] = [tone] * len(rows)
+    return chart
+
+
+def _spark(values):
+    """Sparkline points for a KPI; omitted unless at least two values exist."""
+
+    points = [_chart_number(value) for value in values if value is not None]
+    return points if len(points) >= 2 else None
+
+
+def _with(metric, **extra):
+    """Attach optional presentation keys (spark, delta, deltaTone) that have values."""
+
+    for key, value in extra.items():
+        if value is not None:
+            metric[key] = value
+    return metric
+
+
+def _half(section, bar_column=None):
+    section = dict(section, layout="half")
+    if bar_column and section.get("rows"):
+        section["barColumn"] = bar_column
+    return section
+
+
+def _charts(*charts):
+    return [chart for chart in charts if chart]
 
 
 def build_cost_overview_model(
@@ -421,12 +497,30 @@ def build_cost_overview_model(
         "labels": [date for date, _ in daily],
         "values": [_chart_number(cost) for _, cost in daily],
     }
+    costs = [cost for _, cost in daily]
+    delta = delta_tone = None
+    if len(costs) >= 14:
+        recent = sum(costs[-7:], Decimal(0))
+        prior = sum(costs[-14:-7], Decimal(0))
+        if prior > 0:
+            change = (recent - prior) / prior * 100
+            delta = f"{'+' if change >= 0 else ''}{_percent(change)} last 7 days vs prior 7"
+            delta_tone = "warning" if change >= 5 else "good" if change <= -5 else "neutral"
+    average = (sum(costs, Decimal(0)) / len(costs)) if costs else None
+    top_share = None
+    if services and total:
+        top_share = services[0][1] / total * 100
     return _model(
         "FinOps: Cost Overview",
         f"Daily-refreshed Azure {metric} snapshot of up to 30 days; recent UsageDetails can still be settling.",
         context,
         [
-            {"label": spend_label, "value": _money(total, currency), "detail": spend_detail},
+            _with(
+                {"label": spend_label, "value": _money(total, currency), "detail": spend_detail},
+                spark=_spark(costs),
+                delta=delta,
+                deltaTone=delta_tone,
+            ),
             {
                 "label": "Days represented",
                 "value": str(len(daily)),
@@ -437,24 +531,47 @@ def build_cost_overview_model(
                 "value": str(len(services)),
                 "detail": "Ranked service totals",
             },
+            {
+                "label": "Daily average",
+                "value": _money(average, currency),
+                "detail": (
+                    f"Top service {services[0][0]}: {_percent(top_share)} of spend"
+                    if top_share is not None
+                    else "Mean of daily cost points"
+                ),
+            },
         ],
         chart,
         [
-            {
-                "title": "Top services",
-                "description": "Service totals ranked by cost.",
-                "columns": ["Service", "Cost"],
-                "rows": [[name, _money(cost, currency)] for name, cost in services],
-                "emptyMessage": "No service cost rows were produced.",
-            },
-            {
-                "title": "Top resource groups",
-                "description": "Resource-group totals ranked by cost.",
-                "columns": ["Resource group", "Cost"],
-                "rows": [[name, _money(cost, currency)] for name, cost in groups],
-                "emptyMessage": "No resource-group cost rows were produced.",
-            },
+            _half(
+                {
+                    "title": "Top services",
+                    "description": "Service totals ranked by cost.",
+                    "columns": ["Service", "Cost"],
+                    "rows": [[name, _money(cost, currency)] for name, cost in services],
+                    "emptyMessage": "No service cost rows were produced.",
+                },
+                "Cost",
+            ),
+            _half(
+                {
+                    "title": "Top resource groups",
+                    "description": "Resource-group totals ranked by cost.",
+                    "columns": ["Resource group", "Cost"],
+                    "rows": [[name, _money(cost, currency)] for name, cost in groups],
+                    "emptyMessage": "No resource-group cost rows were produced.",
+                },
+                "Cost",
+            ),
         ],
+        _charts(
+            _share_chart(
+                f"Spend by service ({currency})",
+                services,
+                center_value=_money(total, currency),
+            ),
+            _ranked_bar(f"Resource-group spend ({currency})", groups, top=8),
+        ),
     )
 
 
@@ -531,6 +648,11 @@ def build_rightsizing_savings_model(
     verified_count = sum(row["validated_raw"] is True for row in actionable)
     verify_count = len(actionable) - verified_count
     chart_rows = [row for row in findings if row["savings"] is not None][:10]
+    kind_totals = {}
+    for row in actionable:
+        if row["savings"] is not None:
+            kind_totals[row["kind"]] = kind_totals.get(row["kind"], Decimal(0)) + row["savings"]
+    by_kind = sorted(kind_totals.items(), key=lambda item: (-item[1], item[0].casefold(), item[0]))
 
     context = _context(
         source,
@@ -574,11 +696,15 @@ def build_rightsizing_savings_model(
             "label": "Estimated monthly savings (USD)",
             "labels": [_short_resource(row["resource_id"]) for row in chart_rows],
             "values": [_chart_number(row["savings"]) for row in chart_rows],
+            "tones": ["good"] * len(chart_rows),
+            "orientation": "horizontal",
+            "layout": "half",
         },
         [
             {
                 "title": "Ranked savings opportunities",
                 "description": "Known savings first; ties are ordered by resource ID.",
+                "barColumn": "Estimated monthly savings",
                 "columns": [
                     "Resource",
                     "Type",
@@ -630,6 +756,7 @@ def build_rightsizing_savings_model(
                 "emptyMessage": "Every costly resource was evaluated by a rule or Advisor.",
             },
         ],
+        _charts(_share_chart("Estimated monthly savings by kind (USD)", by_kind, center_value=_money(total_savings))),
     )
 
 
@@ -803,6 +930,32 @@ def build_budget_status_model(
     else:
         portfolio_detail = "Configured amount"
 
+    budget_compare = None
+    compare_rows = [
+        row for row in budgets
+        if row["amount"] is not None and row["current"] is not None
+        and row["currency"] == summary_currency
+    ][:8]
+    if not mixed_currency and len(compare_rows) >= 2:
+        budget_compare = {
+            "type": "bar",
+            "title": "Budget vs spend",
+            "label": f"Budget, spent, and forecast ({summary_currency})",
+            "layout": "full",
+            "labels": [row["name"] for row in compare_rows],
+            "series": [
+                {"label": "Budget", "values": [_chart_number(row["amount"]) for row in compare_rows], "tone": "neutral"},
+                {"label": "Spent", "values": [_chart_number(row["current"]) for row in compare_rows]},
+                {
+                    "label": "Forecast",
+                    "values": [
+                        _chart_number(row["forecast"]) if row["forecast"] is not None else None
+                        for row in compare_rows
+                    ],
+                    "tone": "warning",
+                },
+            ],
+        }
     return _model(
         "FinOps: Budget Status",
         "Daily Azure budget-governance snapshot; currentSpend is updated asynchronously.",
@@ -880,8 +1033,10 @@ def build_budget_status_model(
                     if _boolean(result.get("no_budgets"), "result.no_budgets")
                     else "No evaluated budget rows were produced."
                 ),
+                "barColumn": "Used",
             },
         ],
+        _charts(budget_compare),
     )
 
 
@@ -1209,6 +1364,9 @@ def build_cost_optimization_model(
             "label": "Estimated monthly savings (USD)",
             "labels": [_short_resource(row["resource_id"]) for row in chart_rows],
             "values": [_chart_number(row["savings"]) for row in chart_rows],
+            "tones": ["good"] * len(chart_rows),
+            "orientation": "horizontal",
+            "layout": "half",
         },
         [
             {
@@ -1254,6 +1412,7 @@ def build_cost_optimization_model(
                     for row in rightsizing
                 ],
                 "emptyMessage": "No rightsizing detail was produced.",
+                "barColumn": "Savings",
             },
             {
                 "title": "Cost anomalies",
@@ -1271,6 +1430,7 @@ def build_cost_optimization_model(
                     for row in anomalies
                 ],
                 "emptyMessage": "No cost anomalies were produced.",
+                "barColumn": "Impact",
             },
             {
                 "title": "Budget status",
@@ -1298,6 +1458,14 @@ def build_cost_optimization_model(
             },
         ]
         + extra_sections,
+        _charts(
+            _ranked_bar(
+                "Anomaly impact (USD)",
+                [(_short_resource(row["value"]), row["impact"]) for row in anomalies],
+                top=8,
+                tone="warning",
+            ),
+        ),
     )
 
 
@@ -1739,34 +1907,41 @@ def build_ai_spend_model(
             "label": "Model-token spend (USD)",
             "labels": [row[0] for row in models[:10]],
             "values": [_chart_number(row[1]) for row in models[:10]],
+            "orientation": "horizontal",
+            "layout": "half",
         },
         [
-            {
-                "title": "Service and meter split",
-                "description": (
-                    "AI service families, meter types, and (when billed meters encode them) token "
-                    "direction, deployment type, and Foundry project remain separate."
-                    if split_rows
-                    else "AI service families and meter types remain separate."
-                ),
-                "columns": ["Breakdown", "Type", "Cost", "Share"],
-                "rows": (
-                    [["service family", name, _money(cost), _percent(pct)] for name, cost, pct in family_rows]
-                    + [["meter type", name, _money(cost), _percent(pct)] for name, cost, pct in meter_rows]
-                    + split_rows
-                ),
-                "emptyMessage": "No AI service or meter breakdown was produced.",
-            },
-            {
-                "title": "By model",
-                "description": "Model-token spend ranked by cost.",
-                "columns": ["Model", "Cost", "Share", "Resources"],
-                "rows": [
-                    [name, _money(cost), _percent(pct), str(count)]
-                    for name, cost, pct, count in models
-                ],
-                "emptyMessage": "No model-token spend was found.",
-            },
+            _half(
+                {
+                    "title": "Service and meter split",
+                    "description": (
+                        "AI service families, meter types, and (when billed meters encode them) token "
+                        "direction, deployment type, and Foundry project remain separate."
+                        if split_rows
+                        else "AI service families and meter types remain separate."
+                    ),
+                    "columns": ["Breakdown", "Type", "Cost", "Share"],
+                    "rows": (
+                        [["service family", name, _money(cost), _percent(pct)] for name, cost, pct in family_rows]
+                        + [["meter type", name, _money(cost), _percent(pct)] for name, cost, pct in meter_rows]
+                        + split_rows
+                    ),
+                    "emptyMessage": "No AI service or meter breakdown was produced.",
+                }
+            ),
+            _half(
+                {
+                    "title": "By model",
+                    "description": "Model-token spend ranked by cost.",
+                    "columns": ["Model", "Cost", "Share", "Resources"],
+                    "rows": [
+                        [name, _money(cost), _percent(pct), str(count)]
+                        for name, cost, pct, count in models
+                    ],
+                    "emptyMessage": "No model-token spend was found.",
+                },
+                "Cost",
+            ),
             {
                 "title": "By resource",
                 "description": "AI resources ranked by attributed cost.",
@@ -1776,6 +1951,7 @@ def build_ai_spend_model(
                     for name, rid, kind, family, cost, pct, top_model in resources
                 ],
                 "emptyMessage": "No AI resource spend was found.",
+                "barColumn": "Cost",
             },
             {
                 "title": "Top cost drivers",
@@ -1786,6 +1962,7 @@ def build_ai_spend_model(
                     for name, family, model, meter_type, cost in drivers
                 ],
                 "emptyMessage": "No AI cost drivers were produced.",
+                "barColumn": "Cost",
             },
             {
                 "title": "Where to look first",
@@ -1802,6 +1979,23 @@ def build_ai_spend_model(
                 ),
             },
         ],
+        _charts(
+            _share_chart(
+                "AI spend by service family (USD)",
+                [(name, cost) for name, cost, _ in family_rows],
+                center_value=_money(total),
+            ),
+            _share_chart(
+                "AI spend by meter type (USD)",
+                [(name, cost) for name, cost, _ in meter_rows],
+                center_value=_money(total),
+            ),
+            _ranked_bar(
+                "Top AI resources (USD)",
+                [(row[0], row[4]) for row in resources],
+                top=8,
+            ),
+        ),
     )
 
 
@@ -1938,7 +2132,10 @@ def build_sre_agent_spend_model(
         "active flow by source, and monthly-limit headroom.",
         context,
         [
-            {"label": "SRE Agent spend", "value": money(total), "detail": window},
+            _with(
+                {"label": "SRE Agent spend", "value": money(total), "detail": window},
+                spark=_spark([row[1] for row in daily]),
+            ),
             {
                 "label": "Always-on flow",
                 "value": money(always_on),
@@ -1989,6 +2186,7 @@ def build_sre_agent_spend_model(
                     in agents
                 ],
                 "emptyMessage": "No SRE Agent spend was found in the supplied managed scopes.",
+                "barColumn": "Cost",
             },
             {
                 "title": "Active flow by source",
@@ -2025,6 +2223,18 @@ def build_sre_agent_spend_model(
                 ),
             },
         ],
+        _charts(
+            _share_chart(
+                f"Always-on vs active flow ({currency})",
+                [("Always-on", always_on), ("Active", active)],
+                center_value=money(total),
+            ),
+            _ranked_bar(
+                f"Active flow by source ({currency})",
+                [(label, cost) for label, _, cost, _, _ in sources],
+                top=8,
+            ),
+        ),
     )
 
 
@@ -2312,6 +2522,11 @@ def build_cost_vs_reliability_model(
             "label": "Reliability score",
             "labels": [f"{row[0]} ({_money(row[4])})" for row in chart_rows],
             "values": [_chart_number(row[9]) for row in chart_rows],
+            "tones": [
+                "critical" if row[11] == "high" else "warning" if row[11] == "medium" else None
+                for row in chart_rows
+            ],
+            "description": "Top resources by weighted reliability signals; bar color follows the Risk column.",
         },
         [
             {
@@ -2349,6 +2564,7 @@ def build_cost_vs_reliability_model(
                     for row in resources
                 ],
                 "emptyMessage": "No costed resource rows were produced.",
+                "barColumn": "Reliability score",
             },
             {
                 "title": "Service rollup",
@@ -2369,26 +2585,30 @@ def build_cost_vs_reliability_model(
                 ],
                 "emptyMessage": "No service reliability rollup was produced.",
             },
-            {
-                "title": "Reliability investment candidates",
-                "description": "High-pain, low-spend resources where resilience may matter more than cost cutting.",
-                "columns": ["Type", "Target", "Detail", "Monthly cost", "Score"],
-                "rows": [
-                    [row[0], row[1], row[2], _money(row[3]), _number(row[4])]
-                    for row in investment
-                ],
-                "emptyMessage": "No high-pain, low-spend investment candidates were produced.",
-            },
-            {
-                "title": "Verify before cutting",
-                "description": "High-spend resources with no pain in the available signals.",
-                "columns": ["Type", "Target", "Detail", "Monthly cost", "Score"],
-                "rows": [
-                    [row[0], row[1], row[2], _money(row[3]), _number(row[4])]
-                    for row in verify
-                ],
-                "emptyMessage": "No high-spend/no-pain verification candidates were produced.",
-            },
+            _half(
+                {
+                    "title": "Reliability investment candidates",
+                    "description": "High-pain, low-spend resources where resilience may matter more than cost cutting.",
+                    "columns": ["Type", "Target", "Detail", "Monthly cost", "Score"],
+                    "rows": [
+                        [row[0], row[1], row[2], _money(row[3]), _number(row[4])]
+                        for row in investment
+                    ],
+                    "emptyMessage": "No high-pain, low-spend investment candidates were produced.",
+                }
+            ),
+            _half(
+                {
+                    "title": "Verify before cutting",
+                    "description": "High-spend resources with no pain in the available signals.",
+                    "columns": ["Type", "Target", "Detail", "Monthly cost", "Score"],
+                    "rows": [
+                        [row[0], row[1], row[2], _money(row[3]), _number(row[4])]
+                        for row in verify
+                    ],
+                    "emptyMessage": "No high-spend/no-pain verification candidates were produced.",
+                }
+            ),
             {
                 "title": "Unmatched reliability signals",
                 "description": "Signals that did not join to a UsageDetails resource ID.",
@@ -2407,6 +2627,21 @@ def build_cost_vs_reliability_model(
                 "emptyMessage": "No data-quality details were supplied.",
             },
         ],
+        _charts(
+            _share_chart(
+                "Spend by service (USD)",
+                [(row[0], row[1]) for row in services],
+                center_value=_money(total),
+            ),
+            _ranked_bar(
+                "Reliability score by service",
+                sorted(
+                    ((row[0], row[6]) for row in services if row[6] is not None),
+                    key=lambda item: (-item[1], item[0].casefold(), item[0]),
+                ),
+                top=8,
+            ),
+        ),
     )
 
 
@@ -2814,6 +3049,7 @@ def build_monthly_review_model(
                 for row in chart_rows
             ],
             "valueFormat": "currency",
+            "layout": "half",
         }
         if chart_rows or not kpis
         else {
@@ -2839,6 +3075,7 @@ def build_monthly_review_model(
                 "columns": ["Check", "Status", "Value", "Target", "Detail"],
                 "rows": [[r[2], r[5], r[3], r[4], r[7]] for r in governance],
                 "emptyMessage": "No governance checks were scored.",
+                "layout": "half",
             },
             {
                 "title": "Forecast",
@@ -2846,6 +3083,7 @@ def build_monthly_review_model(
                 "columns": ["Month", "Forecast", "Low", "High", "Detail"],
                 "rows": forecast_rows,
                 "emptyMessage": "No forecast was produced.",
+                "layout": "half",
             },
             {
                 "title": "Month-over-month by owner",
@@ -2856,6 +3094,7 @@ def build_monthly_review_model(
                     for r in owner_rows
                 ],
                 "emptyMessage": "No month-over-month variance was produced.",
+                **({"barColumn": "Current"} if owner_rows else {}),
             },
             {
                 "title": "Top resource movers",
@@ -2899,6 +3138,20 @@ def build_monthly_review_model(
         ]
         + practice_sections
         + sre_sections,
+        _charts(
+            {
+                "type": "doughnut",
+                "label": "KPI status (count of KPIs)",
+                "labels": ["Pass", "Warn", "Fail", "Unknown"],
+                "values": [counts["pass"], counts["warn"], counts["fail"], counts["unknown"]],
+                "tones": ["good", "warning", "critical", "neutral"],
+                "valueFormat": "number",
+                "centerLabel": "Score",
+                "centerValue": _percent(score),
+            }
+            if chart_rows and kpis
+            else None,
+        ),
     )
 
 
@@ -3006,6 +3259,8 @@ def build_cost_anomaly_model(
     analyzed = _text(_field(source, "date", "today"), "date") or (
         anomalies[0]["date"] if anomalies else ""
     )
+    top = [row for row in anomalies if row["impact"] is not None][:10]
+    impact_chart = None
     if daily:
         chart = {
             "type": "line",
@@ -3014,8 +3269,19 @@ def build_cost_anomaly_model(
             "labels": [date for date, _ in daily],
             "values": [_chart_number(cost) for _, cost in daily],
         }
+        if top:
+            impact_chart = {
+                "type": "bar",
+                "title": "Largest anomalies",
+                "label": "Impact (USD)",
+                "labels": [f"{_short_resource(row['value'])} · {row['kind']}" for row in top],
+                "values": [_chart_number(row["impact"]) for row in top],
+                "tones": ["good" if row["direction"] == "down" else "critical" for row in top],
+                "orientation": "horizontal",
+                "layout": "full",
+                "description": "Red bars are spikes or new spend; green bars are drops to verify.",
+            }
     else:
-        top = [row for row in anomalies if row["impact"] is not None][:10]
         chart = {
             "type": "bar",
             "title": "Largest anomalies",
@@ -3106,6 +3372,7 @@ def build_cost_anomaly_model(
                     for row in anomalies
                 ],
                 "emptyMessage": "No cost anomalies were detected for the last complete day.",
+                "barColumn": "Impact",
             },
             {
                 "title": "Credits and refunds",
@@ -3115,6 +3382,7 @@ def build_cost_anomaly_model(
                 "emptyMessage": "No credits or refunds in the analyzed window.",
             },
         ],
+        _charts(impact_chart),
     )
 
 
@@ -3272,6 +3540,7 @@ def build_cost_allocation_model(
             "columns": [dimension[:1].upper() + dimension[1:], "Direct", "Shared", "Fully loaded", "% of total", "Resources", "Via inheritance"],
             "rows": showback,
             "emptyMessage": "No cost rows were allocated.",
+            **({"barColumn": "Fully loaded"} if showback else {}),
         },
         {
             "title": "Recommended ownership tags",
@@ -3279,6 +3548,7 @@ def build_cost_allocation_model(
             "columns": ["Tag key", "Status", "Resources", "Cost covered", "% of cost"],
             "rows": coverage_rows,
             "emptyMessage": "No recommended keys were evaluated.",
+            "layout": "half",
         },
         {
             "title": "Tag inventory",
@@ -3286,6 +3556,8 @@ def build_cost_allocation_model(
             "columns": ["Tag key", "Resources", "Cost covered", "% of cost"],
             "rows": [list(r[1:]) for r in inventory],
             "emptyMessage": "No tags were found on any costed resource.",
+            "layout": "half",
+            **({"barColumn": "Cost covered"} if inventory else {}),
         },
         {
             "title": "Untagged resources",
@@ -3293,6 +3565,7 @@ def build_cost_allocation_model(
             "columns": ["Resource", "Monthly cost", "Inherited owner"],
             "rows": _resource_rows(result.get("untagged_resources"), "result.untagged_resources", True),
             "emptyMessage": "Every costed resource has at least one tag.",
+            "layout": "half",
         },
         {
             "title": f"Resources without the {dimension} tag",
@@ -3300,6 +3573,7 @@ def build_cost_allocation_model(
             "columns": ["Resource", "Monthly cost"],
             "rows": _resource_rows(unalloc_block.get("resources"), "result.unallocated.resources"),
             "emptyMessage": f"Every costed resource has the {dimension} tag.",
+            "layout": "half",
         },
         {
             "title": "Tag hygiene",
@@ -3397,8 +3671,25 @@ def build_cost_allocation_model(
             "label": "Fully loaded cost (USD)",
             "labels": [name for name, _ in chart_rows],
             "values": [_chart_number(cost) for _, cost in chart_rows],
+            "tones": ["warning" if name == "(unallocated)" else None for name, _ in chart_rows],
+            "orientation": "horizontal",
+            "layout": "half",
         },
         sections,
+        _charts(
+            {
+                "type": "doughnut",
+                "title": "Allocation coverage",
+                "label": "Allocated vs unallocated cost (USD)",
+                "labels": [f"Allocated by {dimension} tag", "Unallocated"],
+                "values": [_chart_number(allocated), _chart_number(unallocated)],
+                "tones": ["good", "warning"],
+                "centerLabel": "Unallocated",
+                "centerValue": _percent(unallocated_pct),
+            }
+            if allocated > 0 and unallocated > 0
+            else None,
+        ),
     )
 
 
@@ -3454,6 +3745,10 @@ def build_waste_model(
     for row in findings:
         by_kind[row["kind"]] = by_kind.get(row["kind"], 0) + 1
     chart_rows = [row for row in actionable if row["savings"]][:10]
+    savings_by_kind = {}
+    for row in actionable:
+        if row["savings"]:
+            savings_by_kind[row["kind"]] = savings_by_kind.get(row["kind"], Decimal(0)) + row["savings"]
     context = _context(
         result,
         refreshed_at=refreshed_at,
@@ -3490,6 +3785,9 @@ def build_waste_model(
             "label": f"Estimated monthly savings ({currency})",
             "labels": [_short_resource(row["resource_id"]) for row in chart_rows],
             "values": [_chart_number(row["savings"]) for row in chart_rows],
+            "tones": ["good"] * len(chart_rows),
+            "orientation": "horizontal",
+            "layout": "half",
         },
         [
             {
@@ -3521,6 +3819,7 @@ def build_waste_model(
                     for row in findings
                 ],
                 "emptyMessage": "No orphaned, idle, or stale resources were found.",
+                **({"barColumn": "Savings"} if findings else {}),
             },
             {
                 "title": "Findings by kind",
@@ -3530,6 +3829,13 @@ def build_waste_model(
                 "emptyMessage": "No findings.",
             },
         ],
+        _charts(
+            _share_chart(
+                f"Cleanup savings by kind ({currency})",
+                sorted(savings_by_kind.items(), key=lambda item: (-item[1], item[0])),
+                center_value=_money(savings, currency),
+            ),
+        ),
     )
 
 
@@ -3692,6 +3998,9 @@ def build_commitment_model(
             "label": f"Estimated monthly savings ({currency})",
             "labels": [f"{r['family'].replace('_', ' ')} {r['sku']}".strip() for r in chart_rows],
             "values": [_chart_number(r["est"]) for r in chart_rows],
+            "tones": ["good" if r["family"] == best else None for r in chart_rows],
+            "orientation": "horizontal",
+            "layout": "half",
         }
     else:
         chart = {
@@ -3700,6 +4009,24 @@ def build_commitment_model(
             "label": f"On-demand cost ({currency})",
             "labels": [r[0] for r in categories],
             "values": [_chart_number(r[2]) for r in categories],
+            "orientation": "horizontal",
+            "layout": "half",
+        }
+    coverage_chart = None
+    if len(categories) >= 2:
+        top_categories = categories[:8]
+        coverage_chart = {
+            "type": "bar",
+            "title": "Coverage by meter category",
+            "label": f"Amortized usage cost ({currency})",
+            "labels": [r[0] for r in top_categories],
+            "series": [
+                {"label": "Covered", "values": [_chart_number(r[1]) for r in top_categories], "tone": "good"},
+                {"label": "On-demand", "values": [_chart_number(r[2]) for r in top_categories], "tone": "warning"},
+            ],
+            "stacked": True,
+            "orientation": "horizontal",
+            "description": "On-demand spend is the commitment opportunity.",
         }
     context = _context(
         result,
@@ -3764,6 +4091,7 @@ def build_commitment_model(
                 "columns": ["Family", "Resource type", "SKU", "Location", "Term", "Lookback", "Monthly savings", "Savings %", "Other terms"],
                 "rows": [r["cells"] for r in purchases],
                 "emptyMessage": "No purchase recommendation clears the savings threshold.",
+                **({"barColumn": "Monthly savings"} if purchases else {}),
             },
             {
                 "title": "Coverage by meter category",
@@ -3771,6 +4099,7 @@ def build_commitment_model(
                 "columns": ["Meter category", "Covered", "On-demand", "Coverage"],
                 "rows": [[r[0], _money(r[1], currency), _money(r[2], currency), _percent(r[3])] for r in categories],
                 "emptyMessage": "No eligible usage rows were supplied for coverage.",
+                **({"barColumn": "On-demand"} if categories else {}),
             },
             {
                 "title": "Existing commitments",
@@ -3798,6 +4127,7 @@ def build_commitment_model(
                 "emptyMessage": "No Hybrid Benefit candidates were found.",
             },
         ],
+        _charts(coverage_chart),
     )
 
 
