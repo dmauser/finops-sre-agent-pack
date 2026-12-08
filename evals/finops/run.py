@@ -21,7 +21,10 @@ FIXTURES = Path(__file__).resolve().parent / "fixtures"
 MANAGED_SKILL = FINOPS / "skills" / "finops-managed-scope"
 RENDER_SKILL = FINOPS / "skills" / "finops-report-renderer"
 
+# Recorded before the prompt optimization, when the pack had seven scheduled tasks. The gate
+# compares bytes per task, so adding a report does not fail it but a bloated prompt still does.
 BASELINE_SCHEDULED_PROMPT_BYTES = 52_449
+BASELINE_SCHEDULED_TASK_COUNT = 7
 FILTER_ROW_COUNT = 20_000
 FILTER_SCOPE_COUNT = 30
 FILTER_TIMING_SAMPLES = 3
@@ -370,22 +373,31 @@ def _filter_benchmark(
     }
 
 
-def _prompt_gate():
-    task_files = sorted((FINOPS / "scheduled-tasks").glob("*.yaml"))
-    size = sum(len(path.read_bytes()) for path in task_files)
-    baseline = Decimal(BASELINE_SCHEDULED_PROMPT_BYTES)
-    reduction = Decimal("1") - (Decimal(size) / baseline)
-    maximum_bytes = int(baseline * (Decimal("1") - PROMPT_REDUCTION_TARGET))
+def _prompt_gate(task_dir=None):
+    task_files = sorted((task_dir or FINOPS / "scheduled-tasks").glob("*.yaml"))
+    # Count LF bytes so a CRLF checkout on Windows measures the same as Linux.
+    sizes = [len(path.read_bytes().replace(b"\r\n", b"\n")) for path in task_files]
+    size = sum(sizes)
+    baseline_per_task = (
+        Decimal(BASELINE_SCHEDULED_PROMPT_BYTES) / Decimal(BASELINE_SCHEDULED_TASK_COUNT)
+    )
+    maximum_per_task = baseline_per_task * (Decimal("1") - PROMPT_REDUCTION_TARGET)
+    per_task = Decimal(size) / Decimal(len(sizes)) if sizes else Decimal("0")
+    reduction = Decimal("1") - (per_task / baseline_per_task)
     checks = {
         "scheduled_tasks_found": bool(task_files),
-        "reduction_at_least_35_percent": reduction >= PROMPT_REDUCTION_TARGET,
+        "reduction_at_least_35_percent": bool(sizes) and reduction >= PROMPT_REDUCTION_TARGET,
     }
     return all(checks.values()), {
         "checks": checks,
         "files": len(task_files),
         "bytes": size,
-        "maximum_bytes": maximum_bytes,
+        "bytes_per_task": float(round(per_task, 1)),
+        "largest_task_bytes": max(sizes, default=0),
+        "maximum_bytes_per_task": int(maximum_per_task),
         "baseline_bytes": BASELINE_SCHEDULED_PROMPT_BYTES,
+        "baseline_tasks": BASELINE_SCHEDULED_TASK_COUNT,
+        "baseline_bytes_per_task": float(round(baseline_per_task, 1)),
         "reduction": float(reduction),
     }
 

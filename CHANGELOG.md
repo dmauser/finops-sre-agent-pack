@@ -10,6 +10,49 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.4.3] - 2026-12-08
+
+Report accuracy fixes, plus checks that keep the samples, the Windows test run, and the evaluation
+gates from drifting again.
+
+### Fixed
+
+- **Doughnut legends match their slices**: legend swatches for *Watch* and neutral items now use the
+  same colors as the chart. Before, *Warn* in the Monthly Review KPI status chart and *Unallocated*
+  in Cost Allocation showed a brown swatch beside an orange slice.
+- **Cost Optimization draws each anomaly once**: the *Anomaly impact* chart now shows one dimension,
+  the one that explains the most impact (a tie goes to resource, then resource group, then service),
+  and its title names it. Before, a spike detected at service, resource group, and resource level
+  appeared as three identical bars. The *Cost anomalies* table still lists every dimension, and the
+  *Anomalies* card now says that one change can be counted once per dimension.
+- **Sample Monthly Review and Executive Value follow the scoring rules**: both gallery samples now
+  compute their scorecard with `scorecard.py` and its default targets. The earlier hand-written
+  samples showed a 61.1% score and *Walk* with 4 of 9 KPIs passing, which the helper scores as 44.4%
+  and *Crawl*. The samples now read *Crawl*, consistent with the other sample reports.
+- **Test suite on Windows**: every `read_text()` call names UTF-8. Twelve tests failed on Windows
+  with Python earlier than 3.15, where the default codec cannot decode the punctuation in the skills
+  and prompts. `render_tasks.py write` also writes UTF-8 explicitly, so regenerating task YAML on
+  Windows keeps the dash in each task description intact.
+- **Prompt-size evaluation gate**: the gate now measures prompt bytes per scheduled task instead of
+  the total, and counts LF bytes on every platform. It had been failing since the pack grew from
+  seven scheduled tasks to twelve, although each prompt was still about half its original size.
+- **Report counts in the docs**: the README report catalog now lists Executive Value, the repository
+  layout says 13 task YAMLs, and the cost guide states that the quarterly Executive Value report
+  has no measured estimate yet.
+
+### Changed
+
+- **CI runs more of the checks**: the workflow tests on Linux and Windows, runs the evaluation gates,
+  and fetches release tags so the version-bump guard can compare against the newest release. The
+  guard now fails in CI when no tags are present instead of passing without checking anything.
+- **New regression tests**: committed sample HTML must match the generator output; the sample
+  scorecards must follow the documented score and maturity rules; legend swatches must match chart
+  colors; and no Python file may read text without naming its encoding.
+- **Security policy**: `SECURITY.md` now routes vulnerability reports for this pack to the
+  repository's private vulnerability reporting, and reports about Azure SRE Agent itself to MSRC.
+- Five sample reports and their gallery screenshots were regenerated, and the renderer hash pins for
+  Cost Optimization and Monthly Review were updated.
+
 ## [0.4.2] - 2026-12-02
 
 Scheduled reports are now off by default on a new install.
@@ -347,7 +390,8 @@ Optimization).
   Reports; the `finops-investigator` agent; managed-scope enforcement; deterministic UsageDetails
   preparation; governed budget planning scripts.
 
-[Unreleased]: https://github.com/dmauser/finops-sre-agent-pack/compare/v0.4.2...HEAD
+[Unreleased]: https://github.com/dmauser/finops-sre-agent-pack/compare/v0.4.3...HEAD
+[0.4.3]: https://github.com/dmauser/finops-sre-agent-pack/compare/v0.4.2...v0.4.3
 [0.4.2]: https://github.com/dmauser/finops-sre-agent-pack/compare/v0.4.1...v0.4.2
 [0.4.1]: https://github.com/dmauser/finops-sre-agent-pack/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/dmauser/finops-sre-agent-pack/compare/v0.3.0...v0.4.0

@@ -117,7 +117,7 @@ def test_render_rejects_invalid_shapes():
 def test_write_report_creates_file(tmp_path):
     path = tmp_path / "nested" / "report.html"
     assert renderer.write_report(_model(), path) == str(path)
-    assert path.read_text().startswith("<!doctype html>")
+    assert path.read_text(encoding="utf-8").startswith("<!doctype html>")
 
 
 def _context():
@@ -802,8 +802,8 @@ def test_all_adapters_render_empty_states(builder, empty):
         (
             models.build_cost_optimization_model,
             _optimization,
-            "f63fd1e6a50bf00e41ff75dea3565b4e82a3b8d58112eb87c98d29b6321dbd78",
-            "231108557ab49a99242101c110a31298869ca7001858cedb365b67376ade7087",
+            "324e3991cf33d55934d7b6d14c8cc1bc8fa6c5baad94ef9c523fb741b03a12ba",
+            "ab35fc4f2c6b25c8b4f5ae69269fd232b25cbcfdd772d3289f5420b1d60b6858",
         ),
         (
             models.build_ai_spend_model,
@@ -821,7 +821,7 @@ def test_all_adapters_render_empty_states(builder, empty):
             models.build_monthly_review_model,
             _monthly,
             "66e02f9236937e28c24965f1bb834ca9734571a748088aed8875803fde167bbf",
-            "3a49a4a58b78d2add062dc7bb1a9a71ef14aaf6e7164c6ee78219e0ea8d4e82c",
+            "1080929ff34dfbe1593d7421a6be8a4101149874d124c22be850aa63fb0ddf53",
         ),
     ],
 )
@@ -877,7 +877,7 @@ def test_adapters_require_supplied_refresh_and_reject_unsafe_numbers():
 
 
 def test_model_adapters_have_no_clock_or_network_access():
-    source = MODELS_PATH.read_text()
+    source = MODELS_PATH.read_text(encoding="utf-8")
 
     assert "datetime" not in source
     assert "date.today" not in source
@@ -887,7 +887,7 @@ def test_model_adapters_have_no_clock_or_network_access():
 
 
 def test_skill_documents_all_adapter_apis():
-    skill = MODELS_PATH.with_name("SKILL.md").read_text()
+    skill = MODELS_PATH.with_name("SKILL.md").read_text(encoding="utf-8")
 
     for name in models.__all__:
         assert name in skill
@@ -1593,8 +1593,8 @@ def test_extra_charts_validate_series_and_honor_doughnut_tones():
         "values": [90, 10], "tones": ["good", "warning"], "centerLabel": "Unallocated", "centerValue": "10%",
     }
     output = renderer.render_report(_presentation_model(charts=[donut]))
-    assert f'style="background:{renderer.PALETTE["good"]}"' in output
-    assert f'style="background:{renderer.PALETTE["warning"]}"' in output
+    assert f'style="background:{renderer.CHART_PALETTE["good"]}"' in output
+    assert f'style="background:{renderer.CHART_PALETTE["warning"]}"' in output
     assert '<span class="legend-share">10.0%</span>' in output
     assert "cd.tones && cd.tones[i]" in output
 
@@ -1764,3 +1764,67 @@ def test_storage_review_section_lists_only_storage_findings():
     assert rows == [["logs", "tiering", "Hot → Cool, 1000 GB hot", "$8.50", "Move to Cool"]]
     assert _section(models.build_waste_model({"findings": []}, refreshed_at=REFRESHED_AT),
                     "Storage tier and lifecycle review") is None
+
+
+def test_doughnut_legend_swatches_match_the_slice_colors():
+    """The HTML legend and the canvas slices must use the same color for every tone."""
+    tones = ["good", "warning", "critical", "neutral"]
+    donut = {"type": "doughnut", "label": "Status", "labels": [t.title() for t in tones],
+             "values": [4, 3, 2, 1], "tones": tones}
+    output = renderer.render_report(_presentation_model(charts=[donut]))
+    payload = json.loads(re.search(r"const report = (\{.*\});$", output, re.M).group(1))
+    swatches = re.findall(r'class="swatch" style="background:(#[0-9a-f]{6})"', output)
+    assert swatches == [payload["palette"][tone] for tone in tones]
+    assert payload["palette"] == renderer.CHART_PALETTE
+
+
+def _optimization_with_anomalies(rows):
+    result = _optimization()
+    result["anomalies"] = {"count": len(rows), "top_impact_usd": rows[0]["impact_usd"], "top": rows}
+    return result
+
+
+def _anomaly(dimension, value, impact):
+    return {"kind": "spike", "dimension": dimension, "value": value, "current_usd": impact + 10,
+            "baseline_mean_usd": 10, "impact_usd": impact}
+
+
+def _anomaly_chart(model):
+    return next((c for c in model.get("charts") or [] if c["label"] == "Anomaly impact (USD)"), None)
+
+
+def test_optimization_anomaly_chart_draws_one_change_once():
+    rid = "/subscriptions/s/resourceGroups/rg-ai/providers/Microsoft.CognitiveServices/accounts/aoai"
+    same_change = [
+        _anomaly("meterCategory", "Azure OpenAI", 90),
+        _anomaly("resourceGroup", "rg-ai", 90),
+        _anomaly("resourceId", rid, 90),
+    ]
+    model = models.build_cost_optimization_model(
+        _optimization_with_anomalies(same_change), refreshed_at=REFRESHED_AT)
+    # One change seen at three levels is one bar, and a one-bar chart is not drawn.
+    assert _anomaly_chart(model) is None
+    assert len(_section(model, "Cost anomalies")["rows"]) == 3
+
+
+def test_optimization_anomaly_chart_uses_the_dimension_with_the_most_impact():
+    base = "/subscriptions/s/resourceGroups/rg-ai/providers/Microsoft.Compute/virtualMachines/"
+    rows = [
+        _anomaly("meterCategory", "Virtual Machines", 90),
+        _anomaly("resourceGroup", "rg-ai", 90),
+        _anomaly("resourceId", base + "vm-a", 60),
+        _anomaly("resourceId", base + "vm-b", 30),
+    ]
+    chart = _anomaly_chart(models.build_cost_optimization_model(
+        _optimization_with_anomalies(rows), refreshed_at=REFRESHED_AT))
+    # All three dimensions explain $90; the tie goes to the most specific one.
+    assert chart["title"] == "Anomaly impact by resource (USD)"
+    assert chart["labels"] == ["vm-a", "vm-b"]
+    assert chart["values"] == [60.0, 30.0]
+
+    rows = [_anomaly("meterCategory", "Virtual Machines", 90), _anomaly("meterCategory", "Storage", 40),
+            _anomaly("resourceId", base + "vm-a", 60)]
+    chart = _anomaly_chart(models.build_cost_optimization_model(
+        _optimization_with_anomalies(rows), refreshed_at=REFRESHED_AT))
+    assert chart["title"] == "Anomaly impact by service (USD)"
+    assert chart["labels"] == ["Virtual Machines", "Storage"]

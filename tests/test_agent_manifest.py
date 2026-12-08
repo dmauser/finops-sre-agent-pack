@@ -33,11 +33,11 @@ FINOPS_SKILLS = {
 
 
 def _manifest():
-    return json.loads(MANIFEST.read_text())
+    return json.loads(MANIFEST.read_text(encoding="utf-8"))
 
 
 def _run_manifest_builder(manifest, python_tool="ExecutePythonCode"):
-    installer = INSTALLER.read_text()
+    installer = INSTALLER.read_text(encoding="utf-8")
     match = re.search(
         r'python3 - "\$agent_body" <<\'PY\'\n(.*?)\nPY',
         installer,
@@ -122,7 +122,7 @@ def test_manifest_core_tools_are_read_only_or_report_scoped():
 
 
 def test_installer_upserts_agent_before_tasks_and_defaults_tasks_to_it():
-    script = INSTALLER.read_text()
+    script = INSTALLER.read_text(encoding="utf-8")
 
     dry_run = '"/api/v2/extendedAgent/agents/${FINOPS_AGENT_NAME}?dryRun=true"'
     upsert = '"/api/v2/extendedAgent/agents/${FINOPS_AGENT_NAME}"'
@@ -139,7 +139,7 @@ def test_installer_upserts_agent_before_tasks_and_defaults_tasks_to_it():
 
 
 def test_installer_has_no_write_capability_or_write_rbac():
-    script = INSTALLER.read_text()
+    script = INSTALLER.read_text(encoding="utf-8")
 
     assert "RunAzCliWriteCommands" not in script
     assert "older/incompatible runtime" not in script
@@ -148,7 +148,7 @@ def test_installer_has_no_write_capability_or_write_rbac():
 
 
 def test_installer_rejects_obsolete_core_tool_extension_surface():
-    script = INSTALLER.read_text()
+    script = INSTALLER.read_text(encoding="utf-8")
 
     assert (
         '[ -z "${FINOPS_EXTRA_TOOLS:-}" ] || \\\n'
@@ -271,7 +271,7 @@ def test_portal_yaml_mirrors_manifest_and_substitutes_resource_id():
     renderer = _load_yaml_renderer()
     rid = "/subscriptions/s/resourceGroups/rg/providers/Microsoft.App/agents/a"
     doc = yaml.safe_load(renderer.render(rid))
-    props = json.loads(MANIFEST.read_text())["properties"]
+    props = json.loads(MANIFEST.read_text(encoding="utf-8"))["properties"]
     assert doc["kind"] == "ExtendedAgent" and doc["api_version"] == "azuresre.ai/v2"
     assert doc["metadata"]["name"] == "finops-investigator"
     assert set(doc["spec"]) == set(props)

@@ -10,7 +10,7 @@ SKILL = FINOPS / "skills" / "finops-budget-editor" / "SKILL.md"
 
 
 def test_budget_skill_documents_human_run_script_workflow():
-    text = SKILL.read_text()
+    text = SKILL.read_text(encoding="utf-8")
     lowered = text.lower()
 
     assert "recommendation-only" in lowered
@@ -31,8 +31,8 @@ def test_budget_skill_documents_human_run_script_workflow():
 
 
 def test_metadata_describes_read_only_human_run_planning():
-    plugin = json.loads((FINOPS / "plugin.json").read_text())
-    marketplace = json.loads((ROOT / ".github" / "plugin" / "marketplace.json").read_text())
+    plugin = json.loads((FINOPS / "plugin.json").read_text(encoding="utf-8"))
+    marketplace = json.loads((ROOT / ".github" / "plugin" / "marketplace.json").read_text(encoding="utf-8"))
     descriptions = [
         plugin["description"],
         marketplace["plugins"][0]["description"],
@@ -47,7 +47,7 @@ def test_metadata_describes_read_only_human_run_planning():
 
 def test_scheduled_tasks_and_docs_do_not_reference_write_tools():
     for path in (FINOPS / "scheduled-tasks").glob("*.yaml"):
-        text = path.read_text()
+        text = path.read_text(encoding="utf-8")
         assert "RunAzCliWriteCommands" not in text
         assert "finops-budget-editor" not in text
     for path in [
@@ -57,11 +57,11 @@ def test_scheduled_tasks_and_docs_do_not_reference_write_tools():
         FINOPS / "agents" / "finops-investigator.json",
         SKILL,
     ]:
-        assert "RunAzCliWriteCommands" not in path.read_text()
+        assert "RunAzCliWriteCommands" not in path.read_text(encoding="utf-8")
 
 
 def test_installer_docs_keep_core_tools_fixed():
-    text = (FINOPS / "README.md").read_text()
+    text = (FINOPS / "README.md").read_text(encoding="utf-8")
 
     assert "fixed core Azure/report tool list" in text
     assert "FINOPS_EXTRA_TOOLS" in text
@@ -73,7 +73,7 @@ def test_installer_docs_keep_core_tools_fixed():
 
 def test_skill_docs_support_both_sandbox_python_runtime_variants():
     for path in (FINOPS / "skills").glob("*/SKILL.md"):
-        text = path.read_text()
+        text = path.read_text(encoding="utf-8")
         assert "run in-sandbox via ExecutePythonCode" not in text
         if "ExecutePythonCode" in text:
             assert "RunInTerminal" in text

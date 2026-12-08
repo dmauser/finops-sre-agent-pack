@@ -34,7 +34,7 @@ _TEMPLATE_TOKEN = re.compile(r"\{\{([A-Z][A-Z0-9_]*)\}\}")
 
 
 def _load_manifest_data():
-    data = json.loads(MANIFEST.read_text())
+    data = json.loads(MANIFEST.read_text(encoding="utf-8"))
     tasks = data.get("tasks")
     retired = data.get("retiredTasks")
     if (
@@ -200,8 +200,8 @@ def render_task(task, reference=False):
             if reference
             else _env(task["reportNameEnv"], task["defaultReportName"]),
         )
-    scope = _substitute(SCOPE_PROMPT.read_text(), values)
-    prompt = _substitute((ROOT / task["prompt"]).read_text(), values)
+    scope = _substitute(SCOPE_PROMPT.read_text(encoding="utf-8"), values)
+    prompt = _substitute((ROOT / task["prompt"]).read_text(encoding="utf-8"), values)
     model_default = _env("MODEL_TIER", "ReasoningHeavy")
     name = _plain_value(
         task["nameEnv"],
@@ -294,10 +294,10 @@ def write_or_check(check):
         path = ROOT / task["yaml"]
         expected = render_yaml(task)
         if check:
-            if not path.is_file() or path.read_text() != expected:
+            if not path.is_file() or path.read_text(encoding="utf-8") != expected:
                 drift.append(str(path.relative_to(ROOT)))
         else:
-            path.write_text(expected)
+            path.write_text(expected, encoding="utf-8")
     for task in retired:
         path = ROOT / task["yaml"]
         if path.exists():
@@ -329,7 +329,7 @@ def select_tasks(tasks, selection=None):
 def write_install_plan(existing_path, output_dir):
     tasks, retired = _load_manifest_data()
     tasks = select_tasks(tasks)
-    existing = _task_list(json.loads(existing_path.read_text()))
+    existing = _task_list(json.loads(existing_path.read_text(encoding="utf-8")))
     output_dir.mkdir(parents=True, exist_ok=True)
     rows = []
     expected = {"tasks": [], "retiredNames": []}
@@ -412,8 +412,8 @@ def write_install_plan(existing_path, output_dir):
 
 
 def verify_install(existing_path, expected_path):
-    existing = _task_list(json.loads(existing_path.read_text()))
-    expected = json.loads(expected_path.read_text())
+    existing = _task_list(json.loads(existing_path.read_text(encoding="utf-8")))
+    expected = json.loads(expected_path.read_text(encoding="utf-8"))
     failures = []
     for item in expected["tasks"]:
         matches = [

@@ -56,9 +56,9 @@ def test_every_version_has_a_compare_link():
 
 def test_manifest_versions_match_latest_release():
     latest = _releases()[0][0]
-    plugin = json.loads((ROOT / "plugins" / "finops" / "plugin.json").read_text())
+    plugin = json.loads((ROOT / "plugins" / "finops" / "plugin.json").read_text(encoding="utf-8"))
     marketplace = json.loads(
-        (ROOT / ".github" / "plugin" / "marketplace.json").read_text()
+        (ROOT / ".github" / "plugin" / "marketplace.json").read_text(encoding="utf-8")
     )
     assert plugin["version"] == latest
     assert marketplace["metadata"]["version"] == latest
@@ -73,6 +73,7 @@ def test_unreleased_is_empty_because_every_change_ships_as_a_version():
 
 
 def test_plugin_changes_after_latest_tag_require_a_version_bump():
+    import os
     import subprocess
 
     latest = _releases()[0][0]
@@ -80,7 +81,14 @@ def test_plugin_changes_after_latest_tag_require_a_version_bump():
     def git(*args):
         return subprocess.run(["git", "-C", str(ROOT), *args], capture_output=True, text=True)
     if git("rev-parse", "-q", "--verify", f"refs/tags/{tag}").returncode != 0:
-        return  # release not tagged yet (or tags not fetched): the bump itself is in progress
+        # The newest release has no tag. That is normal while its bump is in progress, but a
+        # shallow CI checkout has no tags at all, and then this guard would check nothing.
+        if os.environ.get("GITHUB_ACTIONS") == "true":
+            assert git("tag", "--list", "v*").stdout.split(), (
+                "no release tags in this checkout, so the version-bump guard cannot run; "
+                "set fetch-depth: 0 and fetch-tags: true on actions/checkout"
+            )
+        return
     changed = git("diff", "--name-only", tag, "--", "plugins", ".github/plugin").stdout.split()
     assert not changed, (
         f"{len(changed)} plugin file(s) changed since {tag} without a new version; "

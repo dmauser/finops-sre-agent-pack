@@ -115,3 +115,50 @@ def test_gate_exceptions_become_structured_failures():
 
     assert result["passed"] is False
     assert result["measurement"]["error"] == "RuntimeError: synthetic failure"
+
+
+def _task_dir(tmp_path, sizes, newline=b"\n"):
+    for index, size in enumerate(sizes):
+        (tmp_path / f"task-{index}.yaml").write_bytes(b"x" * (size - 1) + newline)
+    return tmp_path
+
+
+def test_prompt_gate_measures_bytes_per_task_not_the_total(tmp_path):
+    limit = int(
+        runner.BASELINE_SCHEDULED_PROMPT_BYTES / runner.BASELINE_SCHEDULED_TASK_COUNT * 0.65
+    )
+    # Twenty lean tasks exceed the old total budget but each one is still lean.
+    passed, measurement = runner._prompt_gate(_task_dir(tmp_path, [limit - 100] * 20))
+    assert passed is True
+    assert measurement["files"] == 20
+    assert measurement["maximum_bytes_per_task"] == limit
+    assert measurement["bytes"] > runner.BASELINE_SCHEDULED_PROMPT_BYTES * 0.65
+
+
+def test_prompt_gate_fails_when_prompts_bloat_or_are_missing(tmp_path):
+    limit = int(
+        runner.BASELINE_SCHEDULED_PROMPT_BYTES / runner.BASELINE_SCHEDULED_TASK_COUNT * 0.65
+    )
+    bloated = tmp_path / "bloated"
+    bloated.mkdir()
+    passed, measurement = runner._prompt_gate(_task_dir(bloated, [limit + 200] * 3))
+    assert passed is False
+    assert measurement["checks"]["reduction_at_least_35_percent"] is False
+
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    passed, measurement = runner._prompt_gate(empty)
+    assert passed is False
+    assert measurement["checks"]["scheduled_tasks_found"] is False
+
+
+def test_prompt_gate_ignores_checkout_line_endings(tmp_path):
+    lf = tmp_path / "lf"
+    crlf = tmp_path / "crlf"
+    lf.mkdir()
+    crlf.mkdir()
+    _, unix = runner._prompt_gate(_task_dir(lf, [1000, 2000]))
+    (crlf / "task-0.yaml").write_bytes(b"x" * 999 + b"\r\n")
+    (crlf / "task-1.yaml").write_bytes(b"x" * 1999 + b"\r\n")
+    _, windows = runner._prompt_gate(crlf)
+    assert windows["bytes"] == unix["bytes"] == 3000

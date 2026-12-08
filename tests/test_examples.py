@@ -32,7 +32,7 @@ def _blocks(text, language):
 @pytest.mark.parametrize("skill_name", SKILL_NAMES)
 def test_skill_example_executes_and_expected_output_is_json(skill_name):
     path = SKILLS / skill_name / "examples" / "README.md"
-    text = path.read_text()
+    text = path.read_text(encoding="utf-8")
     python_blocks = _blocks(text, "python")
     json_blocks = _blocks(text, "json")
 

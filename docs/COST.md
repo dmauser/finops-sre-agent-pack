@@ -59,6 +59,10 @@ monthly tasks.
 
 Amounts are rounded, so the rows may not add up exactly to the totals below.
 
+**FinOps: Executive Value** (quarterly) was added after these measurements and has no estimate
+yet. It runs four times a year, so expect it to add little to the monthly totals; check its
+first run under **Settings > Agent consumption**.
+
 ## Estimated monthly totals
 
 | Scenario | Est. active AAU per month | Est. active $ per month |
@@ -66,7 +70,7 @@ Amounts are rounded, so the rows may not add up exactly to the totals below.
 | Default `deploy.sh` install (Cost Optimization only) | ~260 | ~$26 |
 | All 8 weekly reports | ~1,530 | ~$153 |
 | The 3 daily reports | ~3,340 | ~$334 |
-| All 12 reports | ~4,950 | ~$495 |
+| The 12 measured reports (all except Executive Value) | ~4,950 | ~$495 |
 
 The always-on flow (about 2,920 AAUs, or about $292 a month at $0.10 per AAU) is extra. You pay it for
 any agent, whether or not it runs reports.

@@ -1399,6 +1399,53 @@ def build_budget_status_model(
     )
 
 
+_ANOMALY_DIMENSION_LABELS = {
+    "metercategory": "service",
+    "servicename": "service",
+    "resourcegroup": "resource group",
+    "resourceid": "resource",
+}
+# Most specific first: on a tie, chart the dimension an owner can act on.
+_ANOMALY_SPECIFICITY = ("resourceid", "resourcegroup", "metercategory", "servicename")
+
+
+def _anomaly_dimension_label(dimension):
+    key = dimension.casefold()
+    if key.startswith("tag:"):
+        return f"{dimension[4:]} tag"
+    return _ANOMALY_DIMENSION_LABELS.get(key, dimension)
+
+
+def _anomaly_chart_dimension(anomalies):
+    """Pick the one dimension the anomaly impact chart shows; return (dimension, rows).
+
+    detect_anomalies reports a change once per dimension (service, resource group, resource),
+    so charting every row draws the same dollars several times. Chart only the dimension that
+    explains the most impact; a tie goes to the most specific dimension, then to the name.
+    """
+
+    totals = {}
+    for row in anomalies:
+        if row["impact"] is not None:
+            totals[row["dimension"]] = totals.get(row["dimension"], Decimal(0)) + abs(row["impact"])
+    if not totals:
+        return None, []
+
+    def rank(dimension):
+        key = dimension.casefold()
+        specificity = (
+            _ANOMALY_SPECIFICITY.index(key)
+            if key in _ANOMALY_SPECIFICITY
+            else len(_ANOMALY_SPECIFICITY)
+        )
+        return (-totals[dimension], specificity, key, dimension)
+
+    chosen = min(totals, key=rank)
+    return chosen, [
+        row for row in anomalies if row["dimension"] == chosen and row["impact"] is not None
+    ]
+
+
 def _optimization_rightsizing(rows):
     result = []
     for index, row in enumerate(_objects(rows, "result.rightsizing.top")):
@@ -1652,6 +1699,7 @@ def build_cost_optimization_model(
         ),
     )
     chart_rows = [row for row in rightsizing if row["savings"] is not None][:10]
+    anomaly_dimension, anomaly_chart_rows = _anomaly_chart_dimension(anomalies)
     monthly_spend = _decimal(
         headline.get("total_monthly_spend"),
         "result.headline.total_monthly_spend",
@@ -1708,7 +1756,11 @@ def build_cost_optimization_model(
                 "detail": "Rightsizing only",
                 "tone": "good",
             },
-            {"label": "Anomalies", "value": str(anomaly_count), "detail": "Spikes, drops, and new spend"},
+            {
+                "label": "Anomalies",
+                "value": str(anomaly_count),
+                "detail": "Per dimension; one change can appear several times",
+            },
             {
                 "label": "Budget gates",
                 "value": str(budgets_over + budgets_forecast),
@@ -1820,7 +1872,16 @@ def build_cost_optimization_model(
         _charts(
             _ranked_bar(
                 "Anomaly impact (USD)",
-                [(_short_resource(row["value"]), row["impact"]) for row in anomalies],
+                [(_short_resource(row["value"]), row["impact"]) for row in anomaly_chart_rows],
+                title=(
+                    f"Anomaly impact by {_anomaly_dimension_label(anomaly_dimension)} (USD)"
+                    if anomaly_dimension
+                    else None
+                ),
+                description=(
+                    "One dimension is charted so a change is not drawn twice; "
+                    "the table lists every dimension."
+                ),
                 top=8,
                 tone="warning",
             ),

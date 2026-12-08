@@ -160,6 +160,7 @@ ranked tables. They render on desktop and mobile.
 | **FinOps: SRE Agent Spend** | Mon 18:30 | AAU cost per agent, always-on versus active flow, limit headroom |
 | **FinOps: Cost vs Reliability** | Mon 19:00 | Cost versus alerts, Resource Health, and HA findings; invest and verify-before-cutting lists |
 | **FinOps: Monthly Review** | 1st of month 15:00 | KPI scorecard, maturity, forecast, month-over-month variance, owner actions |
+| **FinOps: Executive Value** | 3rd of Jan, Apr, Jul, Oct 19:30 | Quarter spend vs plan, unit cost, Effective Savings Rate, realized savings, decisions needed, maturity |
 
 Schedules, names, and model tiers can be overridden at install time; see
 [`task-manifest.json`](plugins/finops/scheduled-tasks/task-manifest.json).
@@ -173,7 +174,8 @@ for FinOps.
 
 Each report run uses SRE Agent active flow AAUs. In our lab measurements, a run used about 24–75 AAUs
 (about $2.40–$7.50 at $0.10 per AAU). The default install (Cost Optimization only) was about $26 a month
-of active flow. All 12 reports came to about $495 a month, on top of the agent's always-on cost. **These are
+of active flow. The 12 daily, weekly, and monthly reports came to about $495 a month, on top of the agent's
+always-on cost; the quarterly Executive Value report has not been measured yet. **These are
 estimates only: your consumption will differ with your environment size, data volume, and model.** Enable
 only the reports you need. See **[docs/COST.md](docs/COST.md)** for per-report estimates, the method,
 and how to keep costs predictable.
@@ -431,7 +433,7 @@ resource groups. No budget-write permission is ever added.
 plugins/finops/
 ├── skills/              # 16 skills: SKILL.md procedures + deterministic Python helpers
 ├── agents/              # finops-investigator subagent definition
-├── scheduled-tasks/     # 12 task YAMLs, prompts, and task-manifest.json
+├── scheduled-tasks/     # 13 task YAMLs, prompts, and task-manifest.json
 ├── deploy/              # deploy.sh + Bicep for the automated onboarding path
 └── install-api.sh       # package installer for an existing agent
 docs/                    # onboarding, report guide (REPORTS.md), cost estimates, samples, screenshots
@@ -446,6 +448,7 @@ The structure mirrors [Azure/sre-agent-plugins](https://github.com/Azure/sre-age
 ```bash
 pip install -r requirements-dev.txt
 pytest tests/          # offline: scope guard, usage pipeline, renderer, installers, every skill helper
+python evals/finops/run.py --with-tests   # the same suite plus the evaluation gates CI runs
 ```
 
 ## Contributing

@@ -124,9 +124,9 @@ python -m pytest tests/test_budget.py tests/test_report_renderer.py -q
 python -m pytest tests/ -q
 ```
 
-CI currently runs `pytest tests/ -v` on Python 3.12. For changes affecting shared data processing,
-scope, renderer behavior, or scheduled prompts, also run the
-[evaluation gates](evals/finops/README.md):
+CI runs the test suite on Python 3.12 on Linux and Windows, then the
+[evaluation gates](evals/finops/README.md) on Linux. Run the gates locally before submitting changes
+to shared data processing, scope, renderer behavior, or scheduled prompts:
 
 ```bash
 python evals/finops/run.py --with-tests

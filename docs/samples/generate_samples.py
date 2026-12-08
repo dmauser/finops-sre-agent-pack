@@ -32,6 +32,7 @@ commit = _load("sample_commit", "finops-commitment-advisor", "commit.py")
 detect = _load("sample_detect", "finops-cost-anomaly-detection", "detect.py")
 summarize = _load("sample_summarize", "finops-cost-optimization-report", "summarize.py")
 savings = _load("sample_savings", "finops-kpi-scorecard", "savings.py")
+scorecard = _load("sample_scorecard", "finops-kpi-scorecard", "scorecard.py")
 lifecycle = _load("sample_lifecycle", "finops-cost-anomaly-detection", "lifecycle.py")
 
 SUB = "/subscriptions/00000000-0000-0000-0000-000000000000"
@@ -582,48 +583,38 @@ def optimization():
     return models.build_cost_optimization_model(data, **context(TOTAL))
 
 
+def scorecard_result(**inputs):
+    """Score the sample estate with the real KPI helper.
+
+    The score, maturity and every pass/warn/fail status come from scorecard.py and its default
+    targets, so the samples can never show a result the documented rules would not produce.
+    """
+    return scorecard.kpi_scorecard(
+        allocation=allocation_result(), budgets=budgets_result(),
+        commitments=commitments_result(), waste=waste_result(),
+        rightsizing=rightsizing_findings(), anomalies=anomalies_result()["anomalies"],
+        managed_scopes=[SUB], period_days=len(DAYS), as_of=AS_OF, **inputs)
+
+
 def monthly():
-    kpis = [
-        ("allocated_pct", "Spend allocated", "Allocation", 87.6, "%", 90, True, "warn",
-         "Tag law-contoso-prod and vm-jumpbox-win with an owning team."),
-        ("untagged_pct", "Untagged spend", "Allocation (tag governance)", 4.1, "%", 5, False,
-         "pass", None),
-        ("budget_coverage_pct", "Managed scopes with a budget", "Budgeting (governance)", 80.0,
-         "%", 100, True, "warn", "Add a budget for rg-data-prod."),
-        ("forecast_vs_budget_pct", "Forecast vs budget", "Forecasting", 98.0, "%", 100, False,
-         "pass", None),
-        ("commitment_coverage_pct", "Commitment coverage", "Rate optimization", 9.1, "%", 60,
-         True, "fail", "Review the Compute savings plan recommendation."),
-        ("commitment_utilization_pct", "Commitment utilization", "Rate optimization", 61.5,
-         "%", 95, True, "fail", "Exchange or re-scope ri-web-d4sv5-1y."),
-        ("waste_pct", "Waste as share of spend", "Workload optimization", 0.6, "%", 2, False,
-         "pass", None),
-        ("anomaly_impact_pct", "Anomaly impact", "Anomaly management", 3.4, "%", 2, False,
-         "warn", "Confirm the Azure OpenAI spike on 2026-10-22 was planned."),
-        ("unit_cost_change_pct", "Unit cost change", "Unit economics", -4.2, "%", 0, False,
-         "pass", None),
-    ]
-    rows = [{"id": k, "name": n, "capability": c, "value": v, "unit": u, "target": t,
-             "higher_is_better": h, "status": s, "action": a, "detail": None}
-            for k, n, c, v, u, t, h, s, a in kpis]
+    forecast = {
+        "available": True, "month": "2026-10", "next_month": "2026-11",
+        "month_to_date": TOTAL, "days_remaining": 9, "month_end_forecast": 58780.0,
+        "month_end_low": 57200.0, "month_end_high": 60100.0,
+        "next_month_forecast": 59900.0, "next_month_low": 56800.0,
+        "next_month_high": 63000.0, "run_rate_30d": 58400.0, "method": "linear_trend",
+        "confidence": "high", "budget_amount": 60000.0, "forecast_vs_budget_pct": 98.0,
+        "budget_status": "at_risk", "warnings": [],
+    }
+    unit = {"unit": "order", "per": 1000, "cost_per_unit": 41.20,
+            "previous_cost_per_unit": 43.00, "change_pct": -4.2,
+            "trend": "improving", "interpretation": None, "warnings": []}
     disk = rid("rg-data-prod", "Microsoft.Compute/disks", "disk-batch-scratch-02")
     lb = rid("rg-web-prod", "Microsoft.Network/loadBalancers", "lb-storefront-v1")
     review = {
         "month": "2026-10",
-        "scorecard": {
-            "score_pct": 61.1, "maturity": "walk", "kpis": rows,
-            "actions": [{"kpi": r["id"], "status": r["status"], "action": r["action"]}
-                        for r in rows if r["action"]],
-        },
-        "forecast": {
-            "available": True, "month": "2026-10", "next_month": "2026-11",
-            "month_to_date": TOTAL, "days_remaining": 9, "month_end_forecast": 58780.0,
-            "month_end_low": 57200.0, "month_end_high": 60100.0,
-            "next_month_forecast": 59900.0, "next_month_low": 56800.0,
-            "next_month_high": 63000.0, "run_rate_30d": 58400.0, "method": "linear_trend",
-            "confidence": "high", "budget_amount": 60000.0, "forecast_vs_budget_pct": 98.0,
-            "budget_status": "at_risk", "warnings": [],
-        },
+        "scorecard": scorecard_result(forecast=forecast, unit_costs=unit),
+        "forecast": forecast,
         "month_over_month": {
             "current_usd": 58780.0, "previous_usd": 55310.0, "delta_usd": 3470.0,
             "delta_pct": 6.3,
@@ -668,9 +659,7 @@ def monthly():
                           "action": "Add an owner tag, then shut down"}],
             "unrouted_usd": 655.20, "routed_pct": 84.0,
         },
-        "unit_economics": {"unit": "order", "per": 1000, "cost_per_unit": 41.20,
-                           "previous_cost_per_unit": 43.00, "change_pct": -4.2,
-                           "trend": "improving", "interpretation": None, "warnings": []},
+        "unit_economics": unit,
     }
     return models.build_monthly_review_model(review, **context(TOTAL))
 
@@ -704,27 +693,17 @@ def executive_value():
             {"date": month, "costInUSD": 1200.0, "chargeType": "UnusedReservation"},
         ]
     esr = savings.effective_savings_rate(usage)
-    kpis = [
-        ("commitment_utilization_pct", "Average commitment utilization (30d)", "Rate optimization",
-         61.5, "%", 95, True, "fail"),
-        ("effective_savings_rate_pct", "Effective Savings Rate (vs on-demand equivalent)",
-         "Rate optimization", esr["esr_pct"], "%", 20, True, "warn"),
-        ("savings_realization_pct", "Closed recommendations' savings realized in cost",
-         "Workload optimization (realized savings)", ledger["summary"]["realization_rate_pct"], "%",
-         80, True, "warn"),
-        ("budget_coverage_pct", "Managed scopes with a budget", "Budgeting (governance)", 80.0,
-         "%", 100, True, "warn"),
-        ("allocated_pct", "Spend allocated", "Allocation", 87.6, "%", 90, True, "warn"),
-        ("waste_pct", "Waste as share of spend", "Workload optimization", 0.6, "%", 5, False, "pass"),
-    ]
+    unit = {"unit": "order", "per": 1000, "cost_per_unit": 41.20,
+            "previous_cost_per_unit": 44.10, "change_pct": -6.6,
+            "trend": "improving",
+            "interpretation": "Orders grew faster than cost: healthy growth.",
+            "warnings": []}
     value = {
         "quarter": "2026-Q3",
-        "scorecard": {
-            "score_pct": 58.3, "maturity": "walk",
-            "kpis": [{"id": k, "name": n, "capability": c, "value": v, "unit": u, "target": t,
-                      "higher_is_better": h, "status": s} for k, n, c, v, u, t, h, s in kpis],
-            "next_iteration_focus": ["Rate optimization", "Workload optimization", "Budgeting"],
-        },
+        "scorecard": scorecard_result(
+            forecast={"available": True, "run_rate_30d": 58400.0, "month_end_forecast": 58780.0,
+                      "forecast_vs_budget_pct": round(100 * 172000.0 / 180000.0, 1)},
+            unit_costs=unit, effective_savings=esr, savings_ledger=ledger),
         "spend": {
             "actual_usd": 170540.0, "budget_usd": 180000.0, "forecast_usd": 172000.0,
             "previous_usd": 161200.0,
@@ -734,11 +713,7 @@ def executive_value():
                 {"month": "2026-09", "actual_usd": 58780.0, "budget_usd": 60000.0, "forecast_usd": 59000.0},
             ],
         },
-        "unit_economics": {"unit": "order", "per": 1000, "cost_per_unit": 41.20,
-                           "previous_cost_per_unit": 44.10, "change_pct": -6.6,
-                           "trend": "improving",
-                           "interpretation": "Orders grew faster than cost: healthy growth.",
-                           "warnings": []},
+        "unit_economics": unit,
         "unit_cost_trend": [
             {"period": p, "unit": "1000 orders", "cost_per_unit": v}
             for p, v in (("2025-Q4", 47.9), ("2026-Q1", 46.3), ("2026-Q2", 44.1), ("2026-Q3", 41.2))
@@ -778,15 +753,19 @@ REPORTS = {
 }
 
 
+def sample_html(name):
+    """Return the exact HTML committed as docs/samples/<name>.html."""
+    model = REPORTS[name]()
+    model["description"] = f"{model.get('description') or ''} Sample data (fictional).".strip()
+    # The Live Report host injects a per-request nonce; use a fixed one so the sample
+    # files (and their charts) open directly in a browser.
+    return renderer.render_report(model).replace("{REPORT_NONCE}", "sample")
+
+
 def main():
-    for name, build in REPORTS.items():
-        model = build()
-        model["description"] = f"{model.get('description') or ''} Sample data (fictional).".strip()
-        path = renderer.write_report(model, OUT / f"{name}.html")
-        # The Live Report host injects a per-request nonce; use a fixed one so the sample
-        # files (and their charts) open directly in a browser.
-        text = Path(path).read_text(encoding="utf-8").replace("{REPORT_NONCE}", "sample")
-        Path(path).write_text(text, encoding="utf-8")
+    for name in REPORTS:
+        path = OUT / f"{name}.html"
+        path.write_text(sample_html(name), encoding="utf-8")
         print(path)
 
 

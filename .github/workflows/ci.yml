@@ -3,13 +3,27 @@ on:
   push:
     branches: [main]
   pull_request:
+permissions:
+  contents: read
 jobs:
   test:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          # Full history and tags: tests/test_changelog.py compares plugin files with the
+          # newest release tag to enforce the version bump.
+          fetch-depth: 0
+          fetch-tags: true
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
       - run: pip install -r requirements-dev.txt
-      - run: pytest tests/ -v
+      - run: python -m pytest tests/ evals/finops/test_run.py -v
+      - name: Evaluation gates
+        if: runner.os == 'Linux'
+        run: python evals/finops/run.py

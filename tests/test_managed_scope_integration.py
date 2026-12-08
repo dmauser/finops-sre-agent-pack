@@ -36,7 +36,7 @@ def _command_windows(text, command, width=240):
 
 def test_all_existing_finops_skills_start_with_managed_scope_policy():
     for name in SKILL_NAMES:
-        text = (FINOPS / "skills" / name / "SKILL.md").read_text()
+        text = (FINOPS / "skills" / name / "SKILL.md").read_text(encoding="utf-8")
         lowered = text.lower()
 
         procedure = lowered.index("## procedure")
@@ -59,7 +59,7 @@ def test_all_existing_finops_skills_start_with_managed_scope_policy():
 
 def test_usage_and_telemetry_skills_enforce_per_scope_retrieval():
     for name in SKILL_NAMES - {"finops-budget-editor"}:
-        lowered = (FINOPS / "skills" / name / "SKILL.md").read_text().lower()
+        lowered = (FINOPS / "skills" / name / "SKILL.md").read_text(encoding="utf-8").lower()
         assert "each effective scope" in lowered or "every effective scope" in lowered
 
     for name in {
@@ -70,7 +70,7 @@ def test_usage_and_telemetry_skills_enforce_per_scope_retrieval():
         "finops-sre-agent",
         "finops-cost-vs-reliability",
     }:
-        lowered = (FINOPS / "skills" / name / "SKILL.md").read_text().lower()
+        lowered = (FINOPS / "skills" / name / "SKILL.md").read_text(encoding="utf-8").lower()
         assert "independently" in lowered
         assert "de-duplicate" in lowered
         assert "unattributed" in lowered
@@ -79,7 +79,7 @@ def test_usage_and_telemetry_skills_enforce_per_scope_retrieval():
 def test_budget_editor_uses_subscription_transport_and_client_side_rg_filtering():
     lowered = (
         FINOPS / "skills" / "finops-budget-editor" / "SKILL.md"
-    ).read_text().lower()
+    ).read_text(encoding="utf-8").lower()
     normalized = re.sub(r"\s+", " ", lowered)
 
     assert "subscription-scoped transport" in normalized
@@ -95,7 +95,7 @@ def test_budget_editor_uses_subscription_transport_and_client_side_rg_filtering(
 def test_managed_scope_forbids_server_side_usage_rg_filter_and_mixed_chains():
     lowered = (
         FINOPS / "skills" / "finops-managed-scope" / "SKILL.md"
-    ).read_text().lower()
+    ).read_text(encoding="utf-8").lower()
     normalized = re.sub(r"\s+", " ", lowered)
 
     assert "do not add a `properties/resourcegroup eq ...` filter" in normalized
@@ -107,7 +107,7 @@ def test_managed_scope_forbids_server_side_usage_rg_filter_and_mixed_chains():
 
 def test_usage_details_docs_share_canonical_transport_projection_contract():
     skills = FINOPS / "skills"
-    managed = (skills / "finops-managed-scope" / "SKILL.md").read_text()
+    managed = (skills / "finops-managed-scope" / "SKILL.md").read_text(encoding="utf-8")
     managed_normalized = re.sub(r"\s+", " ", managed).lower()
 
     assert "canonical usagedetails transport contract" in managed_normalized
@@ -131,7 +131,7 @@ def test_usage_details_docs_share_canonical_transport_projection_contract():
         normalized = re.sub(
             r"\s+",
             " ",
-            (skills / name / "SKILL.md").read_text(),
+            (skills / name / "SKILL.md").read_text(encoding="utf-8"),
         )
         assert re.search(r"instanceName:\s*properties\.instanceName", normalized), name
         assert re.search(r"resourceId:\s*properties\.resourceId", normalized), name
@@ -142,18 +142,18 @@ def test_usage_details_docs_share_canonical_transport_projection_contract():
             normalized,
         ), name
 
-    allocation = (skills / "finops-cost-allocation" / "SKILL.md").read_text()
-    reliability = (skills / "finops-cost-vs-reliability" / "SKILL.md").read_text()
+    allocation = (skills / "finops-cost-allocation" / "SKILL.md").read_text(encoding="utf-8")
+    reliability = (skills / "finops-cost-vs-reliability" / "SKILL.md").read_text(encoding="utf-8")
     assert "tags: tags" in allocation
     assert "costInUSD: properties.costInUSD" not in reliability
 
     for path in skills.glob("finops-*/SKILL.md"):
-        assert "same hardened Consumption UsageDetails pull" not in path.read_text()
+        assert "same hardened Consumption UsageDetails pull" not in path.read_text(encoding="utf-8")
 
 
 def test_usage_details_skills_delegate_page_assembly_to_code():
     skills = FINOPS / "skills"
-    managed = (skills / "finops-managed-scope" / "SKILL.md").read_text()
+    managed = (skills / "finops-managed-scope" / "SKILL.md").read_text(encoding="utf-8")
     assert "from usage import prepare_usage_details" in managed
     assert "rejects restarted/mixed chains" in managed
     assert "remaining_next_link" in managed
@@ -168,7 +168,7 @@ def test_usage_details_skills_delegate_page_assembly_to_code():
         "finops-rightsizing-advisor",
     }
     for name in consumers:
-        text = (skills / name / "SKILL.md").read_text()
+        text = (skills / name / "SKILL.md").read_text(encoding="utf-8")
         assert "prepare_usage_details" in text, name
         assert "model reasoning" in text, name
 
@@ -178,7 +178,7 @@ def test_scheduled_templates_have_strict_dynamic_scope_preamble():
     assert len(templates) == 13
 
     for path in templates:
-        text = path.read_text()
+        text = path.read_text(encoding="utf-8")
         lowered = text.lower()
 
         assert "__AGENT_RESOURCE_ID__" in text
@@ -199,7 +199,7 @@ def test_scheduled_templates_have_strict_dynamic_scope_preamble():
 
 def test_agent_manifest_enables_managed_scope_without_write_tools():
     manifest = json.loads(
-        (FINOPS / "agents" / "finops-investigator.json").read_text()
+        (FINOPS / "agents" / "finops-investigator.json").read_text(encoding="utf-8")
     )
     properties = manifest["properties"]
     instructions = properties["instructions"].lower()
@@ -223,10 +223,10 @@ def test_agent_manifest_enables_managed_scope_without_write_tools():
 def test_budget_skills_preserve_direct_management_group_budget_queries():
     governance = (
         FINOPS / "skills" / "finops-budget-governance" / "SKILL.md"
-    ).read_text().lower()
+    ).read_text(encoding="utf-8").lower()
     editor = (
         FINOPS / "skills" / "finops-budget-editor" / "SKILL.md"
-    ).read_text().lower()
+    ).read_text(encoding="utf-8").lower()
 
     for text in (governance, editor):
         assert "configured management-group" in text
@@ -246,7 +246,7 @@ def test_budget_skills_preserve_direct_management_group_budget_queries():
 def test_budget_status_task_queries_configured_management_groups_once():
     text = (
         FINOPS / "scheduled-tasks" / "budget-status-report-daily.yaml"
-    ).read_text()
+    ).read_text(encoding="utf-8")
     lowered = text.lower()
 
     assert "__AGENT_RESOURCE_ID__" in text
@@ -269,7 +269,7 @@ def test_all_documented_arg_and_advisor_commands_are_subscription_scoped():
     advisor_count = 0
 
     for path in documents:
-        text = path.read_text()
+        text = path.read_text(encoding="utf-8")
         graph_windows = _command_windows(text, "az graph query")
         advisor_windows = _command_windows(text, "az advisor recommendation list")
         graph_count += len(graph_windows)
@@ -291,7 +291,7 @@ def test_rg_only_arg_and_advisor_policy_is_concrete():
         FINOPS / "skills" / "finops-for-ai" / "SKILL.md",
     ]
     for path in arg_documents:
-        lowered = path.read_text().lower()
+        lowered = path.read_text(encoding="utf-8").lower()
         assert "resourcegroup =~ '<effective_resource_group>'" in lowered, path
         assert "client-side" in lowered, path
         assert "normalized" in lowered, path
@@ -301,7 +301,7 @@ def test_rg_only_arg_and_advisor_policy_is_concrete():
         FINOPS / "skills" / "finops-cost-vs-reliability" / "SKILL.md",
     ]
     for path in advisor_documents:
-        lowered = path.read_text().lower()
+        lowered = path.read_text(encoding="utf-8").lower()
         assert "--resource-group <effective_resource_group>" in lowered, path
         assert "client-side" in lowered, path
 
@@ -312,7 +312,7 @@ def test_rg_only_arg_and_advisor_policy_is_concrete():
         FINOPS / "scheduled-tasks" / "cost-optimization-report-weekly.yaml",
     ]
     for path in delegated_tasks:
-        lowered = path.read_text().lower()
+        lowered = path.read_text(encoding="utf-8").lower()
         assert "skill.md" in lowered, path
         assert "az graph query" not in lowered, path
         assert "az advisor recommendation list" not in lowered, path

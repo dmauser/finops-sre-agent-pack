@@ -49,6 +49,19 @@ PALETTE = {
     "info_bg": "#ebf3fc",
 }
 
+# Chart fills. Warning and neutral marks use a lighter fill than the matching text tone,
+# so charts and their HTML legends must both read from this table, never from PALETTE.
+CHART_PALETTE = {
+    "brand": PALETTE["brand"],
+    "ink": PALETTE["ink"],
+    "good": PALETTE["good"],
+    "warning": "#da3b01",
+    "critical": PALETTE["critical"],
+    "neutral": "#8a8886",
+    "grid": PALETTE["rule"],
+    "text": PALETTE["muted"],
+}
+
 # Categorical series colors shared by charts and their HTML legends.
 SERIES = ["#0f6cbd", "#5c2e91", "#038387", "#ca5010", "#4f6bed", "#8764b8", "#00b7c3", "#c239b3"]
 
@@ -512,7 +525,7 @@ def _chart_spec(chart, number, field, default_width):
             )
             shown = _format_number(value, value_format) if _is_number(value) else str(value)
             tone = tones[index] if tones else None
-            swatch = PALETTE[tone] if tone else SERIES[index % len(SERIES)]
+            swatch = CHART_PALETTE[tone] if tone else SERIES[index % len(SERIES)]
             legend.append(
                 f'<li><span class="swatch" style="background:{swatch}" aria-hidden="true"></span>'
                 f'<span class="legend-label">{_escape(name)}</span>'
@@ -713,16 +726,7 @@ def _charts(model):
         return cards, ""
     payload = json.dumps(
         {
-            "palette": {
-                "brand": PALETTE["brand"],
-                "ink": PALETTE["ink"],
-                "good": PALETTE["good"],
-                "warning": "#da3b01",
-                "critical": PALETTE["critical"],
-                "neutral": "#8a8886",
-                "grid": PALETTE["rule"],
-                "text": PALETTE["muted"],
-            },
+            "palette": CHART_PALETTE,
             "series": SERIES,
             "charts": data,
         },

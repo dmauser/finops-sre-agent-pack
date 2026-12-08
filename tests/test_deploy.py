@@ -55,10 +55,10 @@ def test_install_plan_and_api_respect_task_ids(tmp_path, monkeypatch):
 
     module.write_install_plan(existing, plan)
 
-    rows = (plan / "task-plan.tsv").read_text().splitlines()
+    rows = (plan / "task-plan.tsv").read_text(encoding="utf-8").splitlines()
     assert len(rows) == 1
     assert "FinOps: Cost Optimization (Live Report, Weekly)" in rows[0]
-    assert (plan / "task-count.txt").read_text().strip() == "1"
+    assert (plan / "task-count.txt").read_text(encoding="utf-8").strip() == "1"
     payloads = module.render_api_payloads()
     assert [p["name"] for p in payloads] == ["FinOps: Cost Optimization (Live Report, Weekly)"]
     assert payloads[0]["cronExpression"] == "0 9 * * 1"
@@ -66,7 +66,7 @@ def test_install_plan_and_api_respect_task_ids(tmp_path, monkeypatch):
 
 
 def test_installer_supports_direct_plugin_install():
-    script = INSTALLER.read_text()
+    script = INSTALLER.read_text(encoding="utf-8")
     assert 'PLUGIN_SOURCE="${PLUGIN_SOURCE:-marketplace}"' in script
     assert "/api/v2/plugins/install-direct" in script
     assert "autoUpdate" in script
@@ -75,7 +75,7 @@ def test_installer_supports_direct_plugin_install():
 
 
 def test_deploy_script_defaults_and_handoff():
-    script = (DEPLOY / "deploy.sh").read_text()
+    script = (DEPLOY / "deploy.sh").read_text(encoding="utf-8")
     assert 'DEFAULT_AGENT_NAME="sre-finops-demo"' in script
     assert 'DEFAULT_LOCATION="centralus"' in script
     assert 'DEFAULT_RESOURCE_GROUP="SRE-FinOps-Demo"' in script
@@ -96,8 +96,8 @@ def test_deploy_scripts_parse():
 
 
 def test_bicep_grants_read_only_finops_roles():
-    main = (DEPLOY / "main.bicep").read_text()
-    agent = (DEPLOY / "agent.bicep").read_text()
+    main = (DEPLOY / "main.bicep").read_text(encoding="utf-8")
+    agent = (DEPLOY / "agent.bicep").read_text(encoding="utf-8")
     for role in (
         "acdd72a7-3385-48ef-bd42-f606fba81ae7",  # Reader
         "72fafb9e-0641-4937-9268-a91bfd8191a3",  # Cost Management Reader

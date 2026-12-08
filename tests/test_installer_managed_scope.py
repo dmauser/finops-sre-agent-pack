@@ -49,7 +49,7 @@ UAMI_ID = (
 
 
 def _script():
-    return INSTALLER.read_text()
+    return INSTALLER.read_text(encoding="utf-8")
 
 
 def _prompt(name):
@@ -476,7 +476,7 @@ def test_live_report_templates_use_deterministic_renderer():
     }
 
     for name in REPORT_TASKS:
-        prompt = (task_dir / name).read_text()
+        prompt = (task_dir / name).read_text(encoding="utf-8")
 
         assert "finops-report-renderer" in prompt
         assert "models.py" in prompt
@@ -510,7 +510,7 @@ def test_canonical_source_generated_yaml_and_installer_payload_path_do_not_drift
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     for task in module.load_manifest():
-        assert (TASK_DIR / task["yaml"]).read_text() == module.render_yaml(task)
+        assert (TASK_DIR / task["yaml"]).read_text(encoding="utf-8") == module.render_yaml(task)
 
     script = _script()
     for task in module.load_manifest():
@@ -559,7 +559,7 @@ def test_reasoning_heavy_defaults_and_live_ab_knobs_are_explicit():
     ):
         assert module.render_task(tasks[task_id], reference=True)["modelTier"] == "ReasoningHeavy"
 
-    docs = (ROOT / "plugins" / "finops" / "README.md").read_text()
+    docs = (ROOT / "plugins" / "finops" / "README.md").read_text(encoding="utf-8")
     assert "no verified lower-tier enum" in docs
     assert "REPORT_MODEL_TIER" in docs
     assert "BUDGET_REPORT_MODEL_TIER" in docs
@@ -575,7 +575,7 @@ def test_installer_task_path_reduces_steady_state_python_subprocesses():
     assert task_section.count("python3 ") == 3
     assert "from 43 to\n3 on an update" in (
         ROOT / "plugins" / "finops" / "README.md"
-    ).read_text()
+    ).read_text(encoding="utf-8")
 
 
 def test_installer_uses_external_secure_temp_and_removes_marketplace_credentials():
@@ -622,12 +622,12 @@ def test_install_plan_reuses_one_list_and_verifies_retirement(tmp_path, monkeypa
 
     module.write_install_plan(existing, plan)
 
-    assert len((plan / "task-plan.tsv").read_text().splitlines()) == 13
-    assert (plan / "retired-plan.tsv").read_text().split("\x1f") == [
+    assert len((plan / "task-plan.tsv").read_text(encoding="utf-8").splitlines()) == 13
+    assert (plan / "retired-plan.tsv").read_text(encoding="utf-8").split("\x1f") == [
         "retired-1",
         "FinOps: Rightsizing Review (Weekly)\n",
     ]
-    expected = json.loads((plan / "expected-tasks.json").read_text())
+    expected = json.loads((plan / "expected-tasks.json").read_text(encoding="utf-8"))
     after = tmp_path / "after.json"
     after.write_text(
         json.dumps(
@@ -731,8 +731,8 @@ def _run_upsert(tmp_path, *, enable, task_id="", current_agent="", status=""):
         [BASH, bash_path(harness)], cwd=tmp_path, capture_output=True, text=True
     )
     assert result.returncode == 0, result.stderr
-    calls = (tmp_path / "calls.log").read_text().split("\n")[:-1]
-    return calls, (tmp_path / "state.txt").read_text().strip()
+    calls = (tmp_path / "calls.log").read_text(encoding="utf-8").split("\n")[:-1]
+    return calls, (tmp_path / "state.txt").read_text(encoding="utf-8").strip()
 
 
 @pytest.mark.skipif(BASH is None, reason="bash not available")
@@ -764,6 +764,6 @@ def test_enable_tasks_is_validated_and_defaults_off():
     script = _script()
     assert 'ENABLE_TASKS="${ENABLE_TASKS:-0}"' in script
     assert "ENABLE_TASKS must be 1" in script
-    deploy = (ROOT / "plugins" / "finops" / "deploy" / "deploy.sh").read_text()
+    deploy = (ROOT / "plugins" / "finops" / "deploy" / "deploy.sh").read_text(encoding="utf-8")
     assert "--enable-tasks) ENABLE_TASKS=1" in deploy
     assert 'ENABLE_TASKS="$ENABLE_TASKS"' in deploy
