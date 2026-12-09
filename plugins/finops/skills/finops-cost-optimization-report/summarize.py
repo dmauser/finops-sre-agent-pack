@@ -136,10 +136,14 @@ _WASTE_ACTIONABLE = ("orphan", "idle", "stale")
 
 
 def _waste_rollup(waste, rightsizing_findings):
-    """Waste findings not already reported by rightsizing (joined case-insensitively)."""
+    """Waste findings whose saving rightsizing does not already claim (case-insensitive join).
+
+    Only a rightsizing row with a quantified saving replaces the waste finding; a no-savings
+    "review" row for the same resource must not make its waste saving disappear.
+    """
     waste = waste or {}
     taken = {str(f.get("resourceId") or "").rstrip("/").casefold()
-             for f in rightsizing_findings or []}
+             for f in rightsizing_findings or [] if _num(f.get("estMonthlySavingsUsd"))}
     all_findings = waste.get("findings") or []
     findings = [f for f in all_findings
                 if str(f.get("resourceId") or "").rstrip("/").casefold() not in taken]

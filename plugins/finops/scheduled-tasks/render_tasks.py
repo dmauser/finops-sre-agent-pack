@@ -30,7 +30,20 @@ EXPECTED_IDS = {
     "executive-value-report",
 }
 EXPECTED_RETIRED_IDS = {"rightsizing-review"}
+# A retired task is deleted only when the task that replaced it is being installed.
+RETIRED_SUCCESSORS = {"rightsizing-review": "rightsizing-savings-report"}
 _TEMPLATE_TOKEN = re.compile(r"\{\{([A-Z][A-Z0-9_]*)\}\}")
+_EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+[.][A-Za-z]{2,}")
+_REPO = re.compile(r"[A-Za-z0-9._-]+/[A-Za-z0-9._-]+")
+_CRON = re.compile(r"[0-9A-Za-z*/,?#-]+(?: [0-9A-Za-z*/,?#-]+){4,5}")
+_MODEL_TIER = re.compile(r"[A-Za-z0-9._-]+")
+# The exact wording render_task writes, used to read a recipient or repository back
+# from an installed task so a re-run without ALERT_EMAIL / GITHUB_REPO keeps it.
+_PROMPT_EMAIL = re.compile(r"[Ee]mail `([^`\s]+)` with subject")
+_PROMPT_REPO = re.compile(r"commits plus merged PRs from `([^`\s]+)`")
+_PROMPT_NO_EMAIL = "ALERT_EMAIL was not set at installation time"
+_PROMPT_NO_REPO = "GITHUB_REPO was not set at installation time"
+_DEFAULT_MODEL_TIER = "ReasoningHeavy"
 
 
 def _load_manifest_data():
@@ -100,7 +113,7 @@ def _api_id(value):
     return value
 
 
-def _special_values(reference):
+def _special_values(reference, alert_email=None, github_repo=None):
     if reference:
         return {
             "AGENT_RESOURCE_ID": "__AGENT_RESOURCE_ID__",
@@ -131,8 +144,10 @@ def _special_values(reference):
             ),
         }
 
-    github_repo = os.environ.get("GITHUB_REPO", "")
-    alert_email = os.environ.get("ALERT_EMAIL", "")
+    if github_repo is None:
+        github_repo = os.environ.get("GITHUB_REPO", "")
+    if alert_email is None:
+        alert_email = os.environ.get("ALERT_EMAIL", "")
     correlation = (
         "Correlate each anomaly only within its effective scope to deployments, Activity "
         f"Log writes, and commits plus merged PRs from `{github_repo}`."
@@ -191,8 +206,109 @@ def _substitute(text, values):
     return text.strip()
 
 
-def render_task(task, reference=False):
-    values = _special_values(reference)
+def _env_is_set(name):
+    return os.environ.get(name) not in (None, "")
+
+
+def _task_name(task, reference=False):
+    return _plain_value(
+        task["nameEnv"],
+        task["defaultName"]
+        if reference
+        else _env(task["nameEnv"], task["defaultName"]),
+    )
+
+
+def _first_text(item, keys):
+    for key in keys:
+        value = item.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return ""
+
+
+def _template_tokens(task):
+    return set(_TEMPLATE_TOKEN.findall((ROOT / task["prompt"]).read_text(encoding="utf-8")))
+
+
+def reset_task_settings():
+    return os.environ.get("RESET_TASK_SETTINGS", "") in ("1", "true", "TRUE", "True", "yes")
+
+
+def existing_overrides(task, current):
+    """Settings to carry over from an installed task whose variables are not set now.
+
+    Returns (overrides, kept, warnings). A re-run without the original environment must
+    not silently move a schedule, change a model tier, or turn off email: a value that
+    can be read back from the installed task is kept, and a value that cannot be read is
+    reported in `warnings` together with what it becomes.
+    """
+    overrides, kept, warnings = {}, [], []
+    if not current or reset_task_settings():
+        return overrides, kept, warnings
+
+    if not _env_is_set(task["cronEnv"]):
+        cron = _first_text(current, ("cronExpression", "cron", "schedule"))
+        if cron and _CRON.fullmatch(cron):
+            overrides["cron"] = cron
+            if cron != task["defaultCron"]:
+                kept.append(
+                    f"kept schedule '{cron}' ({task['cronEnv']} not set; "
+                    f"pack default is '{task['defaultCron']}')"
+                )
+        else:
+            warnings.append(
+                "the installed schedule could not be read, so it is set to the pack "
+                f"default '{task['defaultCron']}' (set {task['cronEnv']} to choose another)"
+            )
+
+    if not _env_is_set(task["modelEnv"]) and not _env_is_set("MODEL_TIER"):
+        tier = _first_text(current, ("modelTier",))
+        if tier and _MODEL_TIER.fullmatch(tier):
+            overrides["modelTier"] = tier
+            if tier != _DEFAULT_MODEL_TIER:
+                kept.append(
+                    f"kept model tier '{tier}' ({task['modelEnv']} and MODEL_TIER not set; "
+                    f"pack default is '{_DEFAULT_MODEL_TIER}')"
+                )
+        else:
+            warnings.append(
+                "the installed model tier could not be read, so it is set to the pack "
+                f"default '{_DEFAULT_MODEL_TIER}' (set {task['modelEnv']} to choose another)"
+            )
+
+    tokens = _template_tokens(task)
+    prompt = _first_text(current, ("agentPrompt", "prompt", "instructions"))
+    if any(token.endswith("_DELIVERY") for token in tokens) and not _env_is_set("ALERT_EMAIL"):
+        match = _PROMPT_EMAIL.search(prompt)
+        if match and _EMAIL.fullmatch(match.group(1)):
+            overrides["alertEmail"] = match.group(1)
+            kept.append(f"kept email recipient '{match.group(1)}' (ALERT_EMAIL not set)")
+        elif _PROMPT_NO_EMAIL not in prompt:
+            warnings.append(
+                "no email recipient could be read from the installed task, so this task "
+                "will NOT send email after this run (set ALERT_EMAIL to keep email delivery)"
+            )
+    if "ANOMALY_CORRELATION" in tokens and not _env_is_set("GITHUB_REPO"):
+        match = _PROMPT_REPO.search(prompt)
+        if match and _REPO.fullmatch(match.group(1)):
+            overrides["githubRepo"] = match.group(1)
+            kept.append(f"kept GitHub repository '{match.group(1)}' (GITHUB_REPO not set)")
+        elif _PROMPT_NO_REPO not in prompt:
+            warnings.append(
+                "no GitHub repository could be read from the installed task, so GitHub "
+                "correlation is OFF after this run (set GITHUB_REPO to keep it)"
+            )
+    return overrides, kept, warnings
+
+
+def render_task(task, reference=False, overrides=None):
+    overrides = overrides or {}
+    values = _special_values(
+        reference,
+        alert_email=overrides.get("alertEmail"),
+        github_repo=overrides.get("githubRepo"),
+    )
     if task.get("reportNameEnv"):
         values["REPORT_NAME"] = _plain_value(
             task["reportNameEnv"],
@@ -202,18 +318,13 @@ def render_task(task, reference=False):
         )
     scope = _substitute(SCOPE_PROMPT.read_text(encoding="utf-8"), values)
     prompt = _substitute((ROOT / task["prompt"]).read_text(encoding="utf-8"), values)
-    model_default = _env("MODEL_TIER", "ReasoningHeavy")
-    name = _plain_value(
-        task["nameEnv"],
-        task["defaultName"]
-        if reference
-        else _env(task["nameEnv"], task["defaultName"]),
-    )
+    model_default = overrides.get("modelTier") or _env("MODEL_TIER", _DEFAULT_MODEL_TIER)
+    name = _task_name(task, reference)
     cron = _plain_value(
         task["cronEnv"],
         f"__{task['cronEnv']}__"
         if reference
-        else _env(task["cronEnv"], task["defaultCron"]),
+        else _env(task["cronEnv"], overrides.get("cron") or task["defaultCron"]),
     )
     agent = _plain_value(
         "TASK_AGENT_NAME",
@@ -221,7 +332,7 @@ def render_task(task, reference=False):
     )
     model = _plain_value(
         task["modelEnv"],
-        "ReasoningHeavy"
+        _DEFAULT_MODEL_TIER
         if reference
         else _env(task["modelEnv"], model_default),
     )
@@ -333,17 +444,29 @@ def write_install_plan(existing_path, output_dir):
     output_dir.mkdir(parents=True, exist_ok=True)
     rows = []
     expected = {"tasks": [], "retiredNames": []}
+    selected_ids = {task["id"] for task in tasks}
+    if reset_task_settings() and existing:
+        print(
+            "  ! RESET_TASK_SETTINGS=1: installed tasks take the pack defaults and the "
+            "variables set for this run"
+        )
 
     for index, task in enumerate(tasks, start=1):
+        task_name = _task_name(task)
+        matches = [item for item in existing if item.get("name") == task_name]
+        if len(matches) > 1:
+            raise ValueError(f"Multiple scheduled tasks have canonical name: {task_name}")
+        current = matches[0] if matches else {}
+        overrides, kept, warnings = existing_overrides(task, current)
+        for line in kept:
+            print(f"  = {task_name}: {line}")
+        for line in warnings:
+            print(f"  ! {task_name}: {line}")
         payload = {
             key: value
-            for key, value in render_task(task).items()
+            for key, value in render_task(task, overrides=overrides).items()
             if key not in {"id", "yaml", "tags", "owner"}
         }
-        matches = [item for item in existing if item.get("name") == payload["name"]]
-        if len(matches) > 1:
-            raise ValueError(f"Multiple scheduled tasks have canonical name: {payload['name']}")
-        current = matches[0] if matches else {}
         current_id = _api_id(current.get("id"))
         if matches and not current_id:
             raise ValueError(f"Existing scheduled task has no id: {payload['name']}")
@@ -371,6 +494,15 @@ def write_install_plan(existing_path, output_dir):
         name = _plain_value(
             task["nameEnv"], _env(task["nameEnv"], task["defaultName"])
         )
+        successor = RETIRED_SUCCESSORS.get(task["id"])
+        if successor not in selected_ids:
+            # Deleting it here would remove its report or email with nothing replacing it.
+            if any(item.get("name") == name for item in existing):
+                print(
+                    f"  ! Leaving retired task '{name}' in place: its replacement "
+                    f"'{successor}' is not in TASK_IDS for this run"
+                )
+            continue
         expected["retiredNames"].append(name)
         for item in existing:
             if item.get("name") == name:

@@ -107,6 +107,9 @@ read_skill_file(skill_name="finops-budget-governance", file_path="budget.py")
 ```python
 from budget import evaluate_budgets
 result = evaluate_budgets(budgets)   # the value[] array from Step 1
+# When a management-group budget and budgets of its subscriptions are both present, also pass
+# management_group_subscriptions={"<mg name>": ["<subscription id>", ...]} (all descendants, from
+# finops-managed-scope) so the subscription budgets are not counted twice.
 ```
 
 `evaluate_budgets` handles all math and classification:
@@ -115,16 +118,24 @@ result = evaluate_budgets(budgets)   # the value[] array from Step 1
   `forecast_spend` + `forecast_source` (`azure` when Azure supplied it, else `run-rate`), `pct_forecast`,
   `status`, and the budget's own **breached_notifications**.
 - **status** buckets: `over_budget` (already ≥ amount) → `forecast_over` (projected ≥ amount) →
-  `at_risk` (≥ 80% used or an Actual threshold breached) → `on_track`.
+  `at_risk` (≥ 80% used or an Actual threshold breached) → `unknown` (the budget has no readable
+  amount, so nothing can be said; never report it as on track) → `on_track`.
 - **summary**: portfolio totals (`total_amount`, `total_current`, `total_forecast`, `currency`) and a
   count of each status. Totals are never summed across currencies: when budgets use more than one
   currency the `total_*` fields are `null` and `totals_by_currency` carries one total per currency.
   Run-rate forecasts use the real calendar length of the budget's current Monthly/Quarterly/Annual
-  reset window, anchored at `timePeriod.startDate`.
-  A budget whose scope sits inside another unfiltered budget's scope (a resource-group budget
-  under a subscription budget) is the same spend counted twice. It is still evaluated and gated,
-  but it is left out of the `total_*` fields; it carries `nested_in` (the parent's name) and
-  `summary.nested_excluded` counts them. Say so when presenting the portfolio total.
+  reset window, anchored at `timePeriod.startDate`. Cost data lags, so the evaluation day itself
+  is not counted as elapsed: only the complete days before it are.
+  The same spend enters the totals once. A budget is still evaluated and gated but left out of the
+  `total_*` fields when an unfiltered budget already covers it: a narrower scope (a resource-group
+  budget under a subscription budget, a subscription budget under a management-group budget when
+  `management_group_subscriptions` is supplied), a filtered budget on the same scope, or a second
+  unfiltered budget on the same scope and time grain. It carries `nested_in` (the parent's name)
+  and `summary.nested_excluded` counts them. Say so when presenting the portfolio total.
+  The totals also cover one time grain (`summary.total_grain`, monthly when any top-level budget is
+  monthly): a monthly and an annual amount are never added. `summary.other_grain_excluded` counts
+  the budgets on another period, and every budget carries `time_grain` and `in_totals`.
+  `summary.warnings` says when a management-group budget may overlap subscription budgets.
 - **gates**: the budgets in `over_budget` / `forecast_over` — the ones that warrant a **process gate**
   (a human decision before more is spent), each with a one-line reason.
 - **no_budgets**: `True` when nothing is defined — report it and recommend creating a budget.

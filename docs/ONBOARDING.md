@@ -25,8 +25,9 @@ against it: the script detects the existing agent and adds only what is missing.
 | Log Analytics + Application Insights | Agent telemetry |
 | Agent identity RBAC (subscription) | Reader, Monitoring Reader, Log Analytics Reader, **Cost Management Reader** |
 | Agent identity RBAC (agent resource) | Reader, so every run can read the managed scope |
+| Agent identity RBAC (agent's resource group) | **Monitoring Contributor**, on that resource group only. This is the standard SRE Agent monitoring setup and the **only write-capable role** the deployment grants. No FinOps skill uses it, and `finops-investigator` has no Azure write tool; the base agent runs under the same identity, so it is listed here rather than left for you to find in [`agent.bicep`](../plugins/finops/deploy/agent.bicep) |
 | Your RBAC | **SRE Agent Administrator** on the agent (data-plane access) |
-| Plugin `finops` | Installed from `https://github.com/dmauser/finops-sre-agent-pack`, path `plugins/finops`, **auto-update on**, 16 skills |
+| Plugin `finops` | Installed from `https://github.com/dmauser/finops-sre-agent-pack`, path `plugins/finops`, **auto-update on** (set `PLUGIN_AUTO_UPDATE=0` to turn it off), 16 skills |
 | Subagent `finops-investigator` | Instructions, exactly five read-only tools, the FinOps skills plus `live_report_authoring` |
 | Scheduled task | `FinOps: Cost Optimization (Live Report, Weekly)`, Mondays 17:00 UTC, **Autonomous**, response agent `finops-investigator` |
 | Live Report | `FinOps: Cost Optimization` in Operations Hub. Created on the task's first run and refreshed on every run after that |
@@ -95,7 +96,8 @@ It then runs two phases:
    `finops-investigator`, and creates the scheduled task(s) as Autonomous on that subagent.
 
 Re-running is safe. An existing agent is never re-provisioned, so its identity and settings are
-kept, and phase 2 only upserts.
+kept, and phase 2 only upserts: tasks that already exist keep their schedule, model tier, email
+recipient and state (see [Updating an existing deployment](#updating-an-existing-deployment)).
 
 ### Options
 
@@ -111,7 +113,9 @@ kept, and phase 2 only upserts.
 | `ALERT_EMAIL`, `GITHUB_REPO` | unset | Email delivery and change correlation for the email-review tasks |
 | `GRANT_COMMITMENT_READERS=1` | off | Also grant tenant-level Reservations Reader and Savings plan Reader (needs elevated access) |
 | `REPO_SLUG` | `dmauser/finops-sre-agent-pack` | Install the plugin from your fork |
-| `GITHUB_PAT` | unset | Token for a private fork |
+| `PLUGIN_AUTO_UPDATE` | `1` (on) | `1`: the installed skills follow the source repository's `main`. `0`: they stay on the installed commit until you re-run the script. To control what runs on your agent, fork the repository and use `REPO_SLUG=<owner>/<fork> PLUGIN_AUTO_UPDATE=0` |
+| `GITHUB_PAT` | unset | Token for a private fork. Use a fine-grained PAT limited to that repository with Contents: Read-only; the agent service stores it |
+| `RESET_TASK_SETTINGS=1` | off | On a re-run, overwrite existing tasks' schedule, model tier, email recipient and GitHub repository with the pack defaults and the variables set for that run |
 | `FORCE_INFRA=1` | off | Re-run Bicep even though the agent exists |
 | `-y` | prompt | Accept defaults without prompting (CI) |
 | `--dry-run` | | Validate inputs and the template; change nothing |
@@ -275,6 +279,27 @@ list (existing tasks with the same name are updated in place):
   --tasks cost-optimization-report,monthly-finops-review
 ```
 
+What a re-run keeps and what it changes:
+
+| Item | On a re-run |
+|---|---|
+| Task schedule, model tier | Kept, unless you set the task's `*_CRON` / `*_MODEL_TIER` (or `MODEL_TIER`) again |
+| Email recipient, GitHub repository | Kept, unless you set `ALERT_EMAIL` / `GITHUB_REPO` again. They are read back from the pack's own wording in the task's instructions; if you rewrote the instructions in the portal, set the variables again |
+| Active or Paused state | Kept. `--enable-tasks` resumes the selected paused tasks |
+| Task instructions (the prompt) | **Replaced** with the pack's current prompt. Portal edits to a prompt are not kept |
+| Subagent connectors and MCP tools | Kept and merged with `FINOPS_CONNECTORS` / `FINOPS_MCP_TOOLS` |
+| Subagent instructions, skills, the five core tools | Replaced with the pack's definition |
+| Retired `FinOps: Rightsizing Review (Weekly)` task | Deleted only when `rightsizing-savings-report` is among the tasks for that run; otherwise left as is |
+| Plugin installed from a marketplace | **Not** refreshed by `deploy.sh` (it installs from the URL); the script says so and leaves it alone. To update it, run `install-api.sh` in its default marketplace mode, which requests the install from the marketplace again, or uninstall the plugin and re-run |
+
+The script prints `= <task>: kept …` for every kept value that differs from the pack default, and
+`! <task>: …` when it could not read a value back, with what that value becomes. To apply the pack
+defaults instead, add `RESET_TASK_SETTINGS=1`. A task is matched by name: if you installed it with
+a custom `*_TASK_NAME`, pass that variable again.
+
+A new task is created and then paused. If the pause fails three times, the script deletes the task
+and stops, so a failed run does not leave a task running on its schedule; re-run to create it.
+
 **Manual (portal).**
 
 1. **Skills**: with auto-update on, the plugin follows `main`. To pull immediately, reinstall the
@@ -293,6 +318,100 @@ list (existing tasks with the same name are updated in place):
 
 ---
 
+## Uninstall
+
+Nothing here is run by the scripts; remove what you no longer want by hand. Work from the inside
+out: stop the tasks first, and delete the resource group last. The commands are for reference;
+check each scope and principal before you run one.
+
+### 1. Remove the pack from the agent (keeps the agent)
+
+In [sre.azure.com](https://sre.azure.com), on the agent:
+
+1. **Scheduled tasks**: delete every task whose name starts with `FinOps:`. Pausing is enough to
+   stop the cost; deleting removes the definition.
+2. **Agent Canvas** (custom agents): delete `finops-investigator`.
+3. **Builder → Plugins**: uninstall the `finops` plugin. If you installed through
+   `install-api.sh` in marketplace mode, also remove the `finops-pack` marketplace entry.
+4. **Operations Hub → Live Reports**: delete the `FinOps: …` reports if you do not want to keep the
+   last snapshots. They stop refreshing once their tasks are gone.
+5. If you passed `GITHUB_PAT`, **revoke that token in GitHub** (Settings → Developer settings →
+   Personal access tokens). The agent service stored it to clone your fork, and revoking it is the
+   step you can verify.
+
+### 2. Remove the role assignments
+
+Record the agent identity's principal ID **before** you delete the resource group. Once the
+identity is gone, its role assignments stay behind as orphans and show as *Identity not found* in
+**Access control (IAM)**.
+
+```bash
+SUB=<subscription-id>
+RG=<agent-resource-group>
+AGENT=<agent-name>
+AGENT_ID=/subscriptions/$SUB/resourceGroups/$RG/providers/Microsoft.App/agents/$AGENT
+UAMI_ID=$(az resource show --ids "$AGENT_ID" --query properties.actionConfiguration.identity -o tsv)
+MI=$(az identity show --ids "$UAMI_ID" --query principalId -o tsv)
+
+# Everything this identity holds, at every scope, so you can see what will be removed:
+az role assignment list --all --assignee "$MI" \
+  --query "[].{role:roleDefinitionName, scope:scope, id:id}" -o table
+```
+
+Subscription-scope roles granted by `deploy.sh` (or by you for an existing agent). **These are not
+deleted with the resource group:**
+
+```bash
+for role in "Reader" "Monitoring Reader" "Log Analytics Reader" "Cost Management Reader"; do
+  az role assignment delete --assignee "$MI" --role "$role" --scope "/subscriptions/$SUB"
+done
+# Only if you granted it for carbon reporting:
+az role assignment delete --assignee "$MI" --role "Carbon Optimization Reader" --scope "/subscriptions/$SUB"
+```
+
+For a management-group boundary, repeat the Cost Management Reader line with
+`--scope /providers/Microsoft.Management/managementGroups/<id>`.
+
+Tenant-level commitment readers, if `GRANT_COMMITMENT_READERS=1` was used or you granted them by
+hand. Removing them needs the same elevated access as granting them:
+
+```bash
+az role assignment delete --assignee "$MI" --role "Reservations Reader" --scope /providers/Microsoft.Capacity
+az role assignment delete --assignee "$MI" --role "Savings plan Reader" --scope /providers/Microsoft.BillingBenefits
+```
+
+The assignments scoped to the agent or its resource group (Reader and your SRE Agent Administrator
+on the agent, Monitoring Contributor on the resource group) go away with the resource group.
+
+### 3. Delete the infrastructure
+
+```bash
+az group delete --name "$RG"
+```
+
+This deletes the agent, its managed identity, the Log Analytics workspace and Application
+Insights. Always-on agent billing stops when the agent is deleted.
+
+### If you deleted the resource group first
+
+The four subscription-scope assignments are still there, pointing at an identity that no longer
+exists. Besides being clutter, they block a redeploy: `deploy.sh` with the **same agent name and
+resource group** reuses the same role-assignment names for a new identity, and Azure refuses to
+change the principal of an existing assignment (`RoleAssignmentUpdateNotPermitted`). Delete the
+orphans by ID, then redeploy:
+
+```bash
+# Orphans have an empty principalName. Review the list before deleting anything from it.
+az role assignment list --scope "/subscriptions/$SUB" \
+  --query "[?principalType=='ServicePrincipal' && principalName==''].{role:roleDefinitionName, id:id}" -o table
+az role assignment delete --ids <id> [<id> ...]
+```
+
+The tenant-level reader assignments are orphaned the same way; find them in the portal under
+**Reservations → Access control (IAM)** and **Savings plans → Access control (IAM)**.
+
+---
+
 ## Troubleshooting
 
 | Symptom | Fix |
@@ -300,6 +419,9 @@ list (existing tasks with the same name are updated in place):
 | `deploy.sh`: *data plane still returns HTTP 403* | SRE Agent Administrator can take a few minutes to propagate. Re-run the script, or check the role on the agent's IAM blade. |
 | `deploy.sh` or `install-api.sh` fails because the service cannot clone the repository | Usually transient on the first attempt. Re-run the same command; it does not re-provision the agent and only upserts configuration. For a private fork, set `REPO_SLUG` and `GITHUB_PAT`. |
 | Cannot get an `https://azuresre.dev` token | In Cloud Shell, run `az login --scope https://azuresre.dev/.default`, or use WSL or a local shell. |
+| `deploy.sh`: infrastructure deployment fails with `RoleAssignmentUpdateNotPermitted` | A resource group with the same agent name was deleted earlier and left its subscription-scope role assignments behind. Remove them: see [If you deleted the resource group first](#if-you-deleted-the-resource-group-first). |
+| `install-api.sh`: *got no HTTP response … (curl exit N)* | The agent endpoint could not be reached or did not answer in time. The message names the request that failed; nothing after it was applied. Check the network or proxy and re-run. Raise `API_MAX_TIME` (seconds) for a slow link. |
+| `install-api.sh`: *Could not pause the new scheduled task … The task was removed again* | The service did not accept the pause, so the installer deleted the new task instead of leaving it Active. Re-run. If the message says the task **is ACTIVE**, the delete failed too: pause or delete that task in the portal. |
 | Region rejected | Pick a region that supports SRE Agent: `az provider show -n Microsoft.App --query "resourceTypes[?resourceType=='agents'].locations"`. |
 | Report never refreshes | The task is missing, paused, in **Review** mode, or has a run limit or end date. See step 5. |
 | *Commitment inventory unavailable* | Grant Reservations Reader and Savings plan Reader (step 2, optional). |

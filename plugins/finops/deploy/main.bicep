@@ -3,6 +3,15 @@
 // subscription RBAC the FinOps skills need. Phase 2 (plugin, subagent, scheduled tasks) runs
 // against the agent data plane from deploy.sh -> install-api.sh.
 //
+// Role assignments made for the agent identity:
+//   - this file, subscription scope: Reader, Monitoring Reader, Log Analytics Reader and
+//     Cost Management Reader (all read-only);
+//   - agent.bicep, the agent resource: Reader;
+//   - agent.bicep, the agent's resource group only: Monitoring Contributor. This is the one
+//     write-capable role in the deployment (standard SRE Agent monitoring setup). No FinOps
+//     skill uses it and the finops-investigator subagent has no Azure write tool.
+// agent.bicep also gives the deploying identity SRE Agent Administrator on the agent.
+//
 //   az deployment sub create -l <region> -f main.bicep \
 //     -p agentName=<name> resourceGroupName=<rg> location=<region> deployerObjectId=<oid>
 

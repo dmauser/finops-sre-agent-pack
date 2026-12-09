@@ -41,6 +41,10 @@ def _budget(name, amount, current, *, forecast=None, notifications=None,
     }
 
 
+def _sub_budget(subscription, name):
+    return f"/subscriptions/{subscription}/providers/Microsoft.Consumption/budgets/{name}"
+
+
 def test_empty_budgets_is_a_first_class_finding():
     out = evaluate_budgets([], as_of=AS_OF)
     assert out["no_budgets"] is True
@@ -76,11 +80,11 @@ def test_native_forecast_preferred_over_run_rate():
 
 
 def test_run_rate_fallback_when_forecast_absent():
-    # No forecastSpend: day 15 of 31-day July, 600 spent -> 600 / (15/31) = 1240 -> forecast_over.
+    # No forecastSpend: July 15 has 14 complete days of 31, 600 spent -> 600 / (14/31) = 1328.57.
     b = _budget("m", 1000.0, 600.0)
     e = evaluate_budgets([b], as_of=AS_OF)["budgets"][0]
     assert e["forecast_source"] == "run-rate"
-    assert e["forecast_spend"] == 1240.0
+    assert e["forecast_spend"] == 1328.57
     assert e["status"] == "forecast_over"
 
 
@@ -92,16 +96,16 @@ def _with_period(b, start, end="2030-01-01T00:00:00Z"):
 def test_run_rate_uses_real_february_length():
     b = _with_period(_budget("m", 1000.0, 140.0), "2026-01-01T00:00:00Z")
     e = evaluate_budgets([b], as_of=date(2026, 2, 14))["budgets"][0]
-    assert e["forecast_spend"] == 280.0  # 14 of 28 days
+    assert e["forecast_spend"] == 301.54  # 13 complete days of 28
 
 
 def test_quarterly_recurring_budget_gets_run_rate_forecast():
-    # Calendar Q3 2026 = Jul 1..Sep 30 (92 days); Aug 15 is day 46 -> half elapsed.
+    # Calendar Q3 2026 = Jul 1..Sep 30 (92 days); Aug 15 has 45 complete days.
     b = _with_period(_budget("q", 3000.0, 1600.0, time_grain="Quarterly"),
                      "2026-01-01T00:00:00Z")
     e = evaluate_budgets([b], as_of=date(2026, 8, 15))["budgets"][0]
     assert e["forecast_source"] == "run-rate"
-    assert e["forecast_spend"] == 3200.0
+    assert e["forecast_spend"] == 3271.11
     assert e["status"] == "forecast_over"
 
 
@@ -116,9 +120,9 @@ def test_quarterly_window_anchored_at_start_month():
 def test_annual_recurring_budget_gets_run_rate_forecast():
     b = _with_period(_budget("y", 12000.0, 3650.0, time_grain="Annually"),
                      "2025-01-01T00:00:00Z")
-    e = evaluate_budgets([b], as_of=date(2026, 4, 10))["budgets"][0]  # day 100 of 365
+    e = evaluate_budgets([b], as_of=date(2026, 4, 10))["budgets"][0]  # 99 complete days of 365
     assert e["forecast_source"] == "run-rate"
-    assert e["forecast_spend"] == 13322.5
+    assert e["forecast_spend"] == 13457.07
 
 
 def test_budget_not_started_has_no_run_rate():
@@ -128,15 +132,16 @@ def test_budget_not_started_has_no_run_rate():
 
 
 def test_summary_totals_single_currency():
-    out = evaluate_budgets([_budget("a", 100.0, 10.0, forecast=20.0),
-                            _budget("b", 200.0, 30.0, forecast=40.0)], as_of=AS_OF)
+    out = evaluate_budgets([_budget("a", 100.0, 10.0, forecast=20.0, scope_id=_sub_budget("s1", "a")),
+                            _budget("b", 200.0, 30.0, forecast=40.0, scope_id=_sub_budget("s2", "b"))],
+                           as_of=AS_OF)
     s = out["summary"]
     assert s["currency"] == "USD"
     assert (s["total_amount"], s["total_current"], s["total_forecast"]) == (300.0, 40.0, 60.0)
 
 
 def test_summary_never_sums_across_currencies():
-    eur = _budget("eur", 500.0, 50.0, forecast=100.0)
+    eur = _budget("eur", 500.0, 50.0, forecast=100.0, scope_id=_sub_budget("s2", "eur"))
     eur["properties"]["currentSpend"]["unit"] = "EUR"
     out = evaluate_budgets([_budget("usd", 100.0, 10.0, forecast=20.0), eur], as_of=AS_OF)
     s = out["summary"]
@@ -212,7 +217,7 @@ def test_non_numeric_amount_does_not_crash():
     e = evaluate_budgets([b], as_of=AS_OF)["budgets"][0]
     assert e["amount"] is None
     assert e["pct_used"] is None
-    assert e["status"] == "on_track"
+    assert e["status"] == "unknown"  # never "on_track": nothing is known about it
 
 
 def test_resource_group_scope_extracted():
@@ -272,3 +277,93 @@ def test_filtered_parent_budget_does_not_hide_a_child():
     out = evaluate_budgets([parent, child], as_of=AS_OF)
     assert out["summary"]["total_amount"] == 2300.0
     assert out["summary"]["nested_excluded"] == 0
+
+
+# ---- v0.4.4 regressions: wrong statuses and double-counted totals ----------------------------
+
+
+def test_run_rate_does_not_count_the_partial_current_day():
+    # July 2 with one complete day of spend (40): the month lands at 40 * 31 = 1240, over a
+    # 1000 budget. Counting July 2 as a full day halved it to 620 and reported "on_track".
+    e = evaluate_budgets([_budget("m", 1000.0, 40.0)], as_of=date(2026, 7, 2))["budgets"][0]
+    assert e["forecast_spend"] == 1240.0
+    assert e["status"] == "forecast_over"
+
+
+def test_budget_without_an_amount_is_unknown_not_on_track():
+    out = evaluate_budgets([_budget("m", None, 99999.0)], as_of=AS_OF)
+    assert out["budgets"][0]["status"] == "unknown"
+    assert out["summary"]["unknown"] == 1 and out["summary"]["on_track"] == 0
+    # Its spend is not added against a zero budget.
+    assert out["budgets"][0]["in_totals"] is False
+    assert out["summary"]["total_current"] is None
+
+
+def test_numeric_strings_are_read_as_amounts():
+    b = _budget("m", "1000", 0.0)
+    b["properties"]["currentSpend"] = {"amount": "1500.0", "unit": "USD"}
+    e = evaluate_budgets([b], as_of=AS_OF)["budgets"][0]
+    assert (e["amount"], e["current_spend"], e["status"]) == (1000.0, 1500.0, "over_budget")
+
+
+def test_filtered_budget_on_the_same_scope_is_not_added_to_the_totals():
+    whole = _budget("sub", 1000.0, 600.0, forecast=900.0, scope_id=_sub_budget("s1", "sub"))
+    team = _budget("team-a", 400.0, 300.0, forecast=380.0, scope_id=_sub_budget("s1", "team-a"))
+    team["properties"]["filter"] = {"tags": {"name": "team", "operator": "In", "values": ["a"]}}
+    out = evaluate_budgets([team, whole], as_of=AS_OF)
+    s = out["summary"]
+    assert (s["total_amount"], s["total_current"], s["total_forecast"]) == (1000.0, 600.0, 900.0)
+    assert {e["name"]: e["nested_in"] for e in out["budgets"]} == {"sub": None, "team-a": "sub"}
+
+
+def test_duplicate_budgets_on_one_scope_count_once_whatever_the_order():
+    small = _budget("soft", 800.0, 600.0, forecast=900.0, scope_id=_sub_budget("s1", "soft"))
+    large = _budget("hard", 1000.0, 600.0, forecast=900.0, scope_id=_sub_budget("s1", "hard"))
+    for order in ([small, large], [large, small]):
+        out = evaluate_budgets(order, as_of=AS_OF)
+        assert out["summary"]["total_amount"] == 1000.0
+        assert out["summary"]["total_current"] == 600.0
+        assert {e["name"]: e["nested_in"] for e in out["budgets"]} == {"hard": None, "soft": "hard"}
+
+
+def test_monthly_and_annual_budgets_are_never_added_together():
+    monthly = _budget("monthly", 1000.0, 600.0, forecast=900.0, scope_id=_sub_budget("s1", "monthly"))
+    annual = _budget("annual", 12000.0, 6600.0, forecast=11500.0, time_grain="Annually",
+                     scope_id=_sub_budget("s1", "annual"))
+    out = evaluate_budgets([annual, monthly], as_of=AS_OF)
+    s = out["summary"]
+    assert s["total_grain"] == "monthly" and s["other_grain_excluded"] == 1
+    assert (s["total_amount"], s["total_current"]) == (1000.0, 600.0)
+    assert {e["name"]: e["in_totals"] for e in out["budgets"]} == {"monthly": True, "annual": False}
+    # The annual budget is still evaluated on its own.
+    assert len(out["budgets"]) == 2
+
+
+def test_annual_only_portfolio_reports_its_grain():
+    annual = _budget("annual", 12000.0, 6600.0, forecast=11500.0, time_grain="Annually")
+    s = evaluate_budgets([annual], as_of=AS_OF)["summary"]
+    assert (s["total_grain"], s["total_amount"], s["other_grain_excluded"]) == ("annually", 12000.0, 0)
+
+
+_MG = "/providers/Microsoft.Management/managementGroups/Corp"
+
+
+def _mg_and_subscription_budgets():
+    group = _budget("mg", 5000.0, 3000.0, forecast=4500.0,
+                    scope_id=f"{_MG}/providers/Microsoft.Consumption/budgets/mg")
+    child = _budget("sub", 1000.0, 600.0, forecast=900.0, scope_id=_sub_budget("S1", "sub"))
+    return [group, child]
+
+
+def test_subscription_budget_inside_a_management_group_budget_is_nested_when_membership_is_known():
+    out = evaluate_budgets(_mg_and_subscription_budgets(), as_of=AS_OF,
+                           management_group_subscriptions={"corp": ["/subscriptions/s1"]})
+    s = out["summary"]
+    assert (s["total_amount"], s["total_current"], s["nested_excluded"]) == (5000.0, 3000.0, 1)
+    assert s["warnings"] == []
+
+
+def test_management_group_budget_without_membership_warns_about_double_counting():
+    s = evaluate_budgets(_mg_and_subscription_budgets(), as_of=AS_OF)["summary"]
+    assert s["nested_excluded"] == 0
+    assert len(s["warnings"]) == 1 and "management_group_subscriptions" in s["warnings"][0]

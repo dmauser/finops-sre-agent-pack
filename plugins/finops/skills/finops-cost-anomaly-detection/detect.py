@@ -84,6 +84,21 @@ def _dimension_value(item: dict, dimension: str):
     return item.get(dimension)
 
 
+_CASE_INSENSITIVE_DIMENSIONS = {"resourceid", "resourcegroup", "subscriptionid"}
+
+
+def _dimension_key(value, dimension: str):
+    """Grouping key for a dimension value.
+
+    Azure resource ids, resource-group names and subscription ids are case-insensitive, and
+    billing data mixes their casing (`rg-prod` one day, `RG-PROD` the next). Grouping on the
+    raw text splits one resource in two and reports a drop plus a spike on flat spend.
+    """
+    if isinstance(value, str) and dimension.casefold() in _CASE_INSENSITIVE_DIMENSIONS:
+        return value.casefold()
+    return value
+
+
 def resolve_today(dates, assume_last_partial: bool = True) -> date:
     """Pick the latest COMPLETE day.
 
@@ -99,25 +114,23 @@ def resolve_today(dates, assume_last_partial: bool = True) -> date:
     return distinct[-1]
 
 
-def _daily_totals(items, dimension, value) -> dict:
-    totals: dict = defaultdict(float)
+def _daily_totals_by_value(items, dimension):
+    """{grouping key: (first-seen display value, {date: cost})} in one pass over the rows."""
+    groups: dict = {}
     for item in items:
-        if _dimension_value(item, dimension) == value:
-            totals[_parse_date(item["date"])] += _cost(item)
-    return totals
+        value = _dimension_value(item, dimension)
+        if value is None:
+            continue
+        group = groups.setdefault(_dimension_key(value, dimension), (value, defaultdict(float)))
+        group[1][_parse_date(item["date"])] += _cost(item)
+    return groups
 
 
 def _detect_for_dimension(
     items, dimension, today, baseline_days, k, min_delta_usd, wow_ratio, detect_drops=True
 ):
     anomalies = []
-    values = {
-        _dimension_value(i, dimension)
-        for i in items
-        if _dimension_value(i, dimension) is not None
-    }
-    for value in values:
-        totals = _daily_totals(items, dimension, value)
+    for value, totals in _daily_totals_by_value(items, dimension).values():
         current = totals.get(today, 0.0)
         if current <= 0 and not detect_drops:
             continue
@@ -298,6 +311,7 @@ def summarize_credits(
     by_day: dict = defaultdict(lambda: [0.0, 0])
     by_dim: dict = {d: defaultdict(lambda: [0.0, 0]) for d in dimensions}
     by_charge: dict = defaultdict(lambda: [0.0, 0])
+    display: dict = {}
     for item in credits:
         amount = -_cost(item)
         day = _parse_date(item["date"])
@@ -306,6 +320,8 @@ def summarize_credits(
         for d in dimensions:
             value = _dimension_value(item, d)
             if value is not None:
+                # One casing per value, so mixed-case billing rows land in one bucket.
+                value = display.setdefault((d, _dimension_key(value, d)), value)
                 by_dim[d][value][0] += amount
                 by_dim[d][value][1] += 1
         charge = item.get("chargeType") or "unknown"

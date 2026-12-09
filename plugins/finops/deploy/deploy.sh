@@ -4,14 +4,19 @@
 # Reproduces a complete FinOps deployment in one command:
 #   Phase 1 (ARM, main.bicep): resource group, user-assigned identity, Log Analytics,
 #            Application Insights, the Microsoft.App/agents resource, SRE Agent Administrator
-#            for you, and read-only subscription RBAC for the agent identity
-#            (Reader, Monitoring Reader, Log Analytics Reader, Cost Management Reader).
+#            for you, and RBAC for the agent identity: read-only at subscription scope
+#            (Reader, Monitoring Reader, Log Analytics Reader, Cost Management Reader), Reader on
+#            the agent resource, and one write-capable role, Monitoring Contributor, on the
+#            agent's own resource group only (agent.bicep; the standard SRE Agent monitoring
+#            setup, which the FinOps subagent has no tool to use).
 #   Phase 2 (agent data plane, ../install-api.sh): the `finops` plugin (16 skills, installed
-#            from the GitHub URL with auto-update), the finops-investigator subagent, and the
-#            scheduled task(s) that keep the Live Report(s) refreshed.
+#            from the GitHub URL with auto-update unless PLUGIN_AUTO_UPDATE=0), the
+#            finops-investigator subagent, and the scheduled task(s) that keep the Live
+#            Report(s) refreshed.
 #
 # It only prompts for agent name, region and resource group (Enter keeps the default).
-# Re-running is safe: an existing agent is never re-provisioned; phase 2 upserts.
+# Re-running is safe: an existing agent is never re-provisioned; phase 2 upserts and keeps each
+# installed task's schedule, model tier, email recipient and state unless you set its variable.
 #
 # Usage:
 #   ./deploy.sh                                   # interactive
@@ -23,11 +28,13 @@
 #
 # Environment overrides: SRE_AGENT_NAME, LOCATION, RESOURCE_GROUP, SUBSCRIPTION_ID, TASK_IDS,
 # ENABLE_TASKS=1, COST_OPT_CRON, ALERT_EMAIL, GITHUB_REPO, REPO_SLUG (fork owner/repo), GITHUB_PAT,
-# GRANT_COMMITMENT_READERS=1, plus every install-api.sh variable.
+# PLUGIN_AUTO_UPDATE=0, RESET_TASK_SETTINGS=1, GRANT_COMMITMENT_READERS=1, plus every
+# install-api.sh variable.
 #
 # Requires: az (logged in, Owner or User Access Administrator + Contributor on the
-# subscription), curl, python3. Run from WSL, macOS/Linux, or a local shell; Azure Cloud Shell
-# cannot mint the SRE Agent data-plane token without 'az login --scope https://azuresre.dev/.default'.
+# subscription), curl 7.55 or later, python3. Run from WSL, macOS/Linux, or a local shell; Azure
+# Cloud Shell cannot mint the SRE Agent data-plane token without
+# 'az login --scope https://azuresre.dev/.default'.
 
 set -euo pipefail
 
@@ -51,16 +58,23 @@ TASK_IDS="${TASK_IDS:-$DEFAULT_TASK_IDS}"
 # Empty means "use the manifest defaultCron" (render_tasks.py treats "" as unset).
 COST_OPT_CRON="${COST_OPT_CRON:-}"
 ENABLE_TASKS="${ENABLE_TASKS:-0}"
+PLUGIN_AUTO_UPDATE="${PLUGIN_AUTO_UPDATE:-1}"
 ASSUME_YES="${ASSUME_YES:-0}"
 DRY_RUN=0
 FORCE_INFRA="${FORCE_INFRA:-0}"
+
+# The data-plane token is handed to curl in an owner-only header file, never as an argument
+# (process lists and command-line logging would expose it). Removed on every exit.
+AUTH_HEADER_FILE=""
+cleanup() { [ -z "$AUTH_HEADER_FILE" ] || rm -f -- "$AUTH_HEADER_FILE"; }
+trap cleanup EXIT
 
 say()  { printf '\n\033[1;36m==> %s\033[0m\n' "$*"; }
 ok()   { printf '\033[1;32m  ✓ %s\033[0m\n' "$*"; }
 warn() { printf '\033[1;33m  ! %s\033[0m\n' "$*"; }
 die()  { printf '\033[1;31m  ✗ %s\033[0m\n' "$*" >&2; exit 1; }
 
-usage() { sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'; exit 0; }
+usage() { sed -n '2,37p' "$0" | sed 's/^# \{0,1\}//'; exit 0; }
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -125,8 +139,13 @@ LOCATION="$(printf '%s' "$LOCATION" | tr '[:upper:]' '[:lower:]' | tr -d ' ')"
 
 AGENT_RESOURCE_ID="/subscriptions/$SUBSCRIPTION_ID/resourceGroups/$RESOURCE_GROUP/providers/Microsoft.App/agents/$SRE_AGENT_NAME"
 case "$ENABLE_TASKS" in 1|true|TRUE|True|yes) TASK_STATE_LABEL="Active";; *) TASK_STATE_LABEL="Paused (use --enable-tasks to start them)";; esac
-printf '  Agent        : %s\n  Region       : %s\n  Resource grp : %s\n  Tasks        : %s\n  New tasks    : %s\n  Plugin source: https://github.com/%s/plugins/finops (auto-update)\n' \
-  "$SRE_AGENT_NAME" "$LOCATION" "$RESOURCE_GROUP" "$TASK_IDS" "$TASK_STATE_LABEL" "${REPO_SLUG:-dmauser/finops-sre-agent-pack}"
+case "$PLUGIN_AUTO_UPDATE" in
+  1|true|TRUE|True|yes) AUTO_UPDATE_LABEL="on (skills follow the source repository)";;
+  0|false|FALSE|False|no) AUTO_UPDATE_LABEL="off (skills stay on the installed commit)";;
+  *) die "PLUGIN_AUTO_UPDATE must be 1 (follow the source repository) or 0 (stay on the installed commit).";;
+esac
+printf '  Agent        : %s\n  Region       : %s\n  Resource grp : %s\n  Tasks        : %s\n  New tasks    : %s\n  Plugin source: https://github.com/%s/plugins/finops\n  Auto-update  : %s\n' \
+  "$SRE_AGENT_NAME" "$LOCATION" "$RESOURCE_GROUP" "$TASK_IDS" "$TASK_STATE_LABEL" "${REPO_SLUG:-dmauser/finops-sre-agent-pack}" "$AUTO_UPDATE_LABEL"
 
 # Fail fast on a bad task selection before touching Azure.
 TASK_IDS="$TASK_IDS" python3 - "$TASKS_DIR" <<'PY' || die "Invalid --tasks/TASK_IDS."
@@ -208,15 +227,23 @@ ok "Agent identity principal: $MI_OBJECT_ID"
 
 # SRE Agent Administrator can take a few minutes to propagate to the data plane.
 say "Waiting for data-plane access"
+AUTH_HEADER_FILE="$(mktemp "${TMPDIR:-/tmp}/finops-deploy-auth.XXXXXXXX")" \
+  || die "Could not create a temporary file for the authorization header."
+chmod 600 "$AUTH_HEADER_FILE" || die "Could not secure the authorization header file."
 for i in $(seq 1 40); do
   TOKEN="$(az account get-access-token --resource "$TOKEN_RESOURCE" --query accessToken -o tsv 2>/dev/null)" \
     || die "Cannot mint a $TOKEN_RESOURCE token. In Cloud Shell run: az login --scope $TOKEN_RESOURCE/.default"
-  code="$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $TOKEN" "$ENDPOINT/api/v2/plugins/installations" || true)"
+  # printf is a shell builtin, so the token is never an argument of a process.
+  printf 'Authorization: Bearer %s\n' "$TOKEN" > "$AUTH_HEADER_FILE"
+  unset TOKEN
+  code="$(curl -sS --connect-timeout 15 --max-time 60 -o /dev/null -w '%{http_code}' \
+    -H "@$AUTH_HEADER_FILE" "$ENDPOINT/api/v2/plugins/installations" || true)"
   [ "$code" = "200" ] && { ok "Data plane reachable"; break; }
   [ "$i" -eq 40 ] && die "Data plane still returns HTTP $code. Confirm you hold SRE Agent Administrator on the agent."
   printf '  … HTTP %s (%d/40)\n' "$code" "$i"; sleep 15
 done
-unset TOKEN
+rm -f -- "$AUTH_HEADER_FILE"
+AUTH_HEADER_FILE=""
 
 # ---- Phase 2: plugin, subagent, scheduled tasks, RBAC -----------------------
 say "Phase 2 — plugin, finops-investigator subagent, scheduled tasks"
@@ -225,6 +252,7 @@ env -u AGENT_NAME \
   AGENT_RESOURCE_ID="$AGENT_RESOURCE_ID" \
   MI_OBJECT_ID="$MI_OBJECT_ID" \
   PLUGIN_SOURCE="${PLUGIN_SOURCE:-direct}" \
+  PLUGIN_AUTO_UPDATE="$PLUGIN_AUTO_UPDATE" \
   TASK_IDS="$TASK_IDS" \
   ENABLE_TASKS="$ENABLE_TASKS" \
   COST_OPT_CRON="$COST_OPT_CRON" \

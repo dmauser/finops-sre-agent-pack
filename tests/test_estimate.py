@@ -79,7 +79,7 @@ def test_missing_price_and_usage_meter_without_volume_are_unknown():
     assert result["headline"]["unknown_count"] == 2
 
 
-def test_terraform_update_delta_prefers_usage_run_rate_by_arm_id():
+def test_terraform_update_delta_is_the_list_price_change_and_reports_the_run_rate():
     vm_id = "/subscriptions/s1/resourceGroups/rg/providers/Microsoft.Compute/virtualMachineScaleSets/web"
     plan = {"resource_changes": [
         {"address": "azurerm_linux_virtual_machine_scale_set.web",
@@ -99,8 +99,11 @@ def test_terraform_update_delta_prefers_usage_run_rate_by_arm_id():
     by_name = {line["address"]: line for line in result["lines"]}
 
     web = by_name["azurerm_linux_virtual_machine_scale_set.web"]
-    assert web["baseline_source"] == "usage_details"
-    assert web["delta_monthly"] == pytest.approx(280.32 - 100.0)
+    # Both states have a list price: the delta is list to list. Subtracting the actual run-rate
+    # (discounted, reserved) from a list price would invent part of the increase.
+    assert web["baseline_source"] == "list_price"
+    assert web["current_run_rate"] == 100.0
+    assert web["delta_monthly"] == pytest.approx(280.32 - 140.16)
     old = by_name["azurerm_linux_virtual_machine.old"]
     assert old["baseline_source"] == "list_price"
     assert old["delta_monthly"] == pytest.approx(-70.08)
@@ -186,3 +189,50 @@ def test_parse_unit():
     assert est.parse_unit("1/Month") == (1.0, "month")
     assert est.parse_unit("10K") == (10000.0, "other")
     assert est.parse_unit("1 GB/Month") == (1.0, "other")
+
+
+# ---- v0.4.4 regression: list-price "after" minus a discounted actual "before" ------------------
+
+
+def _update_plan(before_sku, after_sku, vm_id, action="update"):
+    return {"resource_changes": [
+        {"address": "azurerm_linux_virtual_machine.app", "type": "azurerm_linux_virtual_machine",
+         "change": {"actions": [action] if action != "replace" else ["delete", "create"],
+                    "before": {"id": vm_id, "size": before_sku, "location": "eastus"},
+                    "after": {"size": after_sku, "location": "eastus"} if after_sku else None}},
+    ]}
+
+
+_APP = "/subscriptions/s1/resourceGroups/rg/providers/Microsoft.Compute/virtualMachines/app"
+
+
+def test_change_that_keeps_the_sku_costs_nothing_even_when_the_vm_is_discounted():
+    # A reservation-covered VM runs at $40/month against a $70.08 list price. A tag-only update
+    # used to report +$30.08.
+    rows = [_row(sku="Standard_D2s_v5", price=0.096)]
+    for action in ("update", "replace"):
+        result = est.estimate(est.parse_terraform_plan(
+            _update_plan("Standard_D2s_v5", "Standard_D2s_v5", _APP, action)),
+            rows, current_costs={_APP: 40.0})
+        line = result["lines"][0]
+        assert line["delta_monthly"] == 0.0
+        assert line["current_run_rate"] == 40.0
+        assert result["headline"]["monthly_delta"] == 0.0
+
+
+def test_delete_uses_the_actual_run_rate_as_its_saving():
+    rows = [_row(sku="Standard_D2s_v5", price=0.096)]
+    result = est.estimate(est.parse_terraform_plan(
+        _update_plan("Standard_D2s_v5", None, _APP, "delete")), rows, current_costs={_APP: 40.0})
+    line = result["lines"][0]
+    assert (line["baseline_source"], line["delta_monthly"]) == ("usage_details", -40.0)
+
+
+def test_run_rate_is_the_baseline_when_the_before_state_has_no_list_price():
+    rows = [_row()]  # only the after SKU (Standard_D4s_v5) is priced
+    result = est.estimate(est.parse_terraform_plan(
+        _update_plan("Standard_Unknown_v9", "Standard_D4s_v5", _APP)), rows,
+        current_costs={_APP: 40.0})
+    line = result["lines"][0]
+    assert line["baseline_source"] == "usage_details"
+    assert line["delta_monthly"] == pytest.approx(140.16 - 40.0)

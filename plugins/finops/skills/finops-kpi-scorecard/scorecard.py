@@ -453,7 +453,10 @@ def _waste_not_rightsized(waste, rightsizing):
     findings = waste.get("findings")
     if not isinstance(findings, list):
         return _num((waste.get("headline") or {}).get("potential_monthly_savings")) or 0.0
-    taken = {_rid_key(r.get("resourceId")) for r in rightsizing or [] if isinstance(r, dict)}
+    # Only a rightsizing row that claims a saving replaces the waste finding. A no-savings
+    # "review" row for the same resource must not make its waste disappear.
+    taken = {_rid_key(r.get("resourceId")) for r in rightsizing or []
+             if isinstance(r, dict) and _num(r.get("estMonthlySavingsUsd"))}
     taken.discard("")
     return sum(
         _num(f.get("estMonthlySavings")) or 0.0
@@ -690,7 +693,12 @@ def kpi_scorecard(
     # Allocation and tag governance
     allocated_pct = untagged_pct = hygiene_pct = None
     if allocation is not None:
-        if alloc.get("unallocated_pct") is not None:
+        allocated_usd, alloc_total = _num(alloc.get("allocated_usd")), _num(alloc.get("total_usd"))
+        if allocated_usd is not None and alloc_total:
+            # allocated_usd leaves out shared cost that reached no owner; 100 - unallocated_pct
+            # would count that undistributed money as allocated.
+            allocated_pct = round(100.0 * allocated_usd / alloc_total, 1)
+        elif alloc.get("unallocated_pct") is not None:
             allocated_pct = round(100.0 - float(alloc["unallocated_pct"]), 1)
         if total:
             untagged_pct = _pct(_num(alloc.get("untagged_usd")) or 0.0, total)
@@ -733,7 +741,12 @@ def kpi_scorecard(
     if forecast and forecast.get("available"):
         fvb = _num(forecast.get("forecast_vs_budget_pct"))
         if fvb is None and budgets is not None:
-            amount = _num((budgets.get("summary") or {}).get("total_amount"))
+            # A month-end forecast is only comparable with monthly budgets: the portfolio total
+            # is used when it covers the monthly grain (total_grain absent = older output).
+            budget_summary = budgets.get("summary") or {}
+            amount = None
+            if budget_summary.get("total_grain") in (None, "monthly"):
+                amount = _num(budget_summary.get("total_amount"))
             if amount:
                 fvb = round(100.0 * forecast["month_end_forecast"] / amount, 1)
     add("forecast_vs_budget_pct", "Month-end forecast as % of budget", "Forecasting", fvb, "%",

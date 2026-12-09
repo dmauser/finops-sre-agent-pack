@@ -492,7 +492,13 @@ def find_waste(resources, *, costs=None, ingestion_gb_per_day=None, managed_scop
     today = as_of or date.today()
     managed = None if managed_scopes is None else [
         _norm_id(s) for s in managed_scopes if _text(s)]
-    cost_map = {_norm_id(k): _num(v) for k, v in (costs or {}).items()}
+    # Entries that differ only by casing are one resource: add them, never keep just the last.
+    cost_map = {}
+    for k, v in (costs or {}).items():
+        key, value = _norm_id(k), _num(v)
+        if value is not None and cost_map.get(key) is not None:
+            value += cost_map[key]
+        cost_map[key] = value if value is not None else cost_map.get(key)
     rows = [r for r in resources or [] if isinstance(r, dict) and _text(r.get("id"))]
 
     connected, connections_seen = set(), bool(connections_queried)

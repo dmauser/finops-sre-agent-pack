@@ -262,3 +262,10 @@ def test_security_and_networking_addons_are_platform_not_model_or_compute():
     hint = next(h for h in out["hints"] if h["target"] == "myml")
     assert hint["type"] == "compute_no_tokens_verify"
     assert "security/networking" in hint["detail"]
+
+
+def test_one_account_billed_under_two_casings_is_one_resource():
+    # v0.4.4 regression: the two casings were reported as two resources of $600 each.
+    out = attribute_ai_costs([_line(600.0, rid=AOAI_ID), _line(600.0, rid=AOAI_ID.upper())])
+    assert out["resource_count"] == 1
+    assert [row["monthly_usd"] for row in out["by_resource"]] == [1200.0]

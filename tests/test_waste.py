@@ -306,3 +306,11 @@ def test_storage_noncurrent_accumulation():
     result = find([a, b], storage_metrics=metrics, as_of=TODAY)
     [f] = _storage(result, "storage-retention")
     assert f["resourceId"].endswith("/a") and f["storage"]["noncurrentShare"] == 0.4
+
+
+def test_cost_keys_differing_only_by_case_are_one_resource():
+    # v0.4.4 regression: the last casing used to win, so $4 of cost became $1.
+    pip = f"{RG}/Microsoft.Network/publicIPAddresses/pip1"
+    out = find([{"id": pip, "type": "Microsoft.Network/publicIPAddresses", "properties": {}}],
+               costs={pip: 3.0, pip.lower(): 1.0}, as_of=TODAY)
+    assert out["headline"]["potential_monthly_savings"] == 4.0

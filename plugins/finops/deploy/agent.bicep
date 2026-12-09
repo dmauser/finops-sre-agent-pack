@@ -100,7 +100,11 @@ resource identity 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-01-31' 
   tags: tags
 }
 
-// Monitoring Contributor on the agent resource group (portal parity).
+// Monitoring Contributor on the agent resource group (portal parity). This is the only
+// write-capable role the deployment grants to the agent identity, and it is scoped to this
+// resource group, not the subscription. No FinOps skill uses it and the finops-investigator
+// subagent has no Azure write tool; it is documented in README.md (Permissions) and
+// docs/ONBOARDING.md (What gets deployed).
 resource rgMonitoringContributor 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
   name: guid(resourceGroup().id, identity.id, monitoringContributor)
   properties: {

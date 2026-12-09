@@ -234,3 +234,37 @@ def test_spend_period_is_reported_in_headline():
                                  spend_period=("2026-10-01", "2026-10-22T00:00:00"), as_of=AS_OF)
     assert out["headline"]["spend_period"] == {"from": "2026-10-01", "to": "2026-10-22"}
     assert "spend_period" not in summarize_optimization(as_of=AS_OF)["headline"]
+
+
+# ---- v0.4.4 regression: waste savings lost to a no-savings rightsizing row --------------------
+
+_AGW = "/subscriptions/s1/resourceGroups/rg/providers/Microsoft.Network/applicationGateways/agw1"
+_PIP = "/subscriptions/s1/resourceGroups/rg/providers/Microsoft.Network/publicIPAddresses/pip1"
+
+
+def _waste_result():
+    return {
+        "headline": {"potential_monthly_savings": 253.65},
+        "currency": "USD",
+        "findings": [
+            {"resourceId": _AGW, "kind": "idle", "estMonthlySavings": 250.0},
+            {"resourceId": _PIP, "kind": "orphan", "estMonthlySavings": 3.65},
+        ],
+    }
+
+
+def test_waste_saving_survives_a_rightsizing_review_row_for_the_same_resource():
+    # The cost-led sweep lists the gateway as "review" with no saving; that must not delete
+    # the $250 the waste finder quantified.
+    review = [{"resourceId": _AGW.upper(), "kind": "review", "estMonthlySavingsUsd": None}]
+    out = summarize_optimization(rightsizing=review, waste=_waste_result(), as_of=AS_OF)
+    assert out["waste"]["potential_monthly_savings"] == 253.65
+    assert out["waste"]["deduplicated"] == 0
+    assert out["headline"]["waste_monthly_savings"] == 253.65
+
+
+def test_waste_saving_is_still_deduplicated_against_a_quantified_rightsizing_row():
+    quantified = [{"resourceId": _AGW, "kind": "idle", "estMonthlySavingsUsd": 250.0}]
+    out = summarize_optimization(rightsizing=quantified, waste=_waste_result(), as_of=AS_OF)
+    assert out["waste"]["potential_monthly_savings"] == 3.65
+    assert out["waste"]["deduplicated"] == 1

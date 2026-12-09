@@ -10,6 +10,95 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.4.4] - 2026-12-08
+
+Calculation fixes from an audit of the deterministic helpers, and installer hardening. Several
+reports could show a wrong number or status; each fix has a regression test.
+
+### Fixed
+
+- **Waste savings no longer disappear**: Cost Optimization and the KPI scorecard dropped a waste
+  finding whenever rightsizing listed the same resource, even as a no-savings *review* row. An idle
+  $250 gateway showed $0 of savings and a passing waste KPI. Only a rightsizing row that claims a
+  saving now replaces the waste finding.
+- **Rightsizing savings are no longer overstated**: Advisor's own estimate replaces the 50%
+  one-size-down heuristic even when it is lower (the larger of the two was used). An estimate is
+  capped at the resource's current cost. A recommendation that measured utilization contradicts is
+  still listed but claims no savings, so it never reaches a total. Idle resources keep their full
+  cost as the saving.
+- **Budget status**: a budget with no readable amount is `unknown`, not `on_track`, and stays out
+  of the portfolio total. Amounts supplied as numeric strings are read. The run-rate forecast
+  counts only complete days, because cost data lags: on the second day of a month the forecast was
+  half the true run rate.
+- **Budget totals count the same spend once**: a filtered budget, or a second budget, on the same
+  scope is nested under the budget that covers it, and a subscription budget is nested under its
+  management-group budget when `management_group_subscriptions` is supplied (a warning says so
+  when it is not). Totals cover one time grain, so a monthly and an annual amount are never added;
+  the scorecard compares the month-end forecast with monthly budgets only.
+- **Resource ids and resource-group names are matched case-insensitively**: billing data mixes
+  their casing. A resource group reported as `rg-prod` one day and `RG-PROD` the next produced a
+  drop and a spike on flat spend, and split one resource's cost in the rightsizing, waste and AI
+  reports.
+- **Commitment coverage uses eligible usage**: the percentage is measured against compute and
+  database categories a commitment can cover (plus any category that shows covered cost), not all
+  usage. Fully reserved compute beside a large storage bill showed 10%. `coverage_pct_all_usage`
+  keeps the old figure and `eligible_meter_categories` overrides the list.
+- **Commitment recommendations stay inside the boundary**: a recommendation computed for a
+  subscription outside the managed scopes is excluded with a warning, and a Single-scope
+  recommendation is an alternative to a Shared-scope one for the same SKU instead of being added.
+- **Savings ledger**: a resource flagged by two skills counts once in identified and realized
+  savings. Deleting a $250 resource could show $500 realized, or a 50% realization rate.
+- **Allocated KPI**: shared cost that reached no owner is no longer counted as allocated.
+- **SRE Agent idle hint**: active AAU is scaled to 30 days before it is compared with the
+  threshold, and at least three billed days are required. A busy agent with a short billed window
+  was called idle.
+- **Cost estimator**: the delta of an update or replace is the list-price change, so a change that
+  keeps the SKU nets to zero on a discounted or reserved resource. The actual run-rate is still
+  reported, and remains the baseline for a delete or when the before-state cannot be priced.
+
+- **A task that cannot be paused is not left running**: new scheduled tasks are created Paused by
+  pausing them after creation. If the pause fails after three tries the installer now deletes the
+  task and stops; if the delete also fails it names the task as Active. Before, the task stayed
+  Active and ran on its schedule.
+- **Installer errors say what failed**: API calls have connect and total timeouts and report the
+  method, path and curl exit code. A GET is retried on a transit failure or HTTP 429/502/503/504;
+  a request that changes something is never repeated. A failed role assignment shows what `az`
+  reported, and a denied clone-status read stops at once instead of timing out.
+
+### Changed
+
+- **Re-running the installer keeps your settings**: an installed task keeps its schedule, model
+  tier, email recipient and GitHub repository unless the matching variable is set, and the installer
+  prints each value it kept. Before, a re-run without the original variables moved schedules back
+  to the defaults and turned email off. `RESET_TASK_SETTINGS=1` applies the pack defaults. The
+  subagent keeps connectors and MCP tools it already has.
+- **The retired rightsizing task is removed only with its replacement**: *Rightsizing Review
+  (Weekly)* is deleted only when `rightsizing-savings-report` is among the selected tasks.
+- **Budget Status report** shows the *unknown* count, says when budgets on another period are left
+  out of the portfolio total, and carries the management-group overlap warning.
+- **Sample reports** regenerated; the Commitments sample uses realistic meter categories.
+
+### Added
+
+- **`PLUGIN_AUTO_UPDATE`** (default `1`): set `0` with `PLUGIN_SOURCE=direct` to keep the plugin on
+  the installed commit instead of following the source repository. The docs describe installing
+  from a reviewed fork.
+- **Uninstall guide** in `docs/ONBOARDING.md`: tasks, subagent, plugin, token revocation, and the
+  subscription and tenant role assignments that outlive the resource group.
+- **Installer tuning**: `API_CONNECT_TIMEOUT`, `API_MAX_TIME`, `API_GET_ATTEMPTS`,
+  `API_RETRY_SECONDS`.
+
+### Security
+
+- **The access token is no longer a command-line argument**: both scripts pass it to curl in an
+  owner-only file that is removed on exit, so other local users and command-line logging cannot
+  read it. This needs curl 7.55 or later.
+- **Monitoring Contributor is disclosed**: the deployment grants the agent identity one
+  write-capable role, on the agent's own resource group. The onboarding guide, the `deploy.sh`
+  header and the Bicep files now say so, and a test pins the full role inventory.
+- **Private-fork token guidance**: the docs ask for a fine-grained, read-only token for the one
+  repository and say the agent service stores it. They no longer suggest `gh auth token`.
+
 ## [0.4.3] - 2026-12-08
 
 Report accuracy fixes, plus checks that keep the samples, the Windows test run, and the evaluation
@@ -390,7 +479,8 @@ Optimization).
   Reports; the `finops-investigator` agent; managed-scope enforcement; deterministic UsageDetails
   preparation; governed budget planning scripts.
 
-[Unreleased]: https://github.com/dmauser/finops-sre-agent-pack/compare/v0.4.3...HEAD
+[Unreleased]: https://github.com/dmauser/finops-sre-agent-pack/compare/v0.4.4...HEAD
+[0.4.4]: https://github.com/dmauser/finops-sre-agent-pack/compare/v0.4.3...v0.4.4
 [0.4.3]: https://github.com/dmauser/finops-sre-agent-pack/compare/v0.4.2...v0.4.3
 [0.4.2]: https://github.com/dmauser/finops-sre-agent-pack/compare/v0.4.1...v0.4.2
 [0.4.1]: https://github.com/dmauser/finops-sre-agent-pack/compare/v0.4.0...v0.4.1

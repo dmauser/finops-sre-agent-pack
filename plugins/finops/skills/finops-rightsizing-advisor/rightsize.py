@@ -88,6 +88,24 @@ def _index_by_id(mapping) -> dict:
     return {_key(rid): val for rid, val in (mapping or {}).items()}
 
 
+def _index_costs(costs) -> dict:
+    """{lower-cased resourceId: monthly cost}, summing entries that differ only by casing.
+
+    A costs map built from raw billing rows can hold one resource under two casings; keeping
+    only the last one understates its cost and every saving derived from it.
+    """
+    index = {}
+    for rid, value in (costs or {}).items():
+        key = _key(rid)
+        if (key in index and isinstance(index[key], (int, float))
+                and isinstance(value, (int, float))
+                and not isinstance(index[key], bool) and not isinstance(value, bool)):
+            index[key] += value
+        else:
+            index[key] = value
+    return index
+
+
 class _Finding:
     """Mutable accumulator so multiple signals for one resource merge into one row."""
 
@@ -161,7 +179,7 @@ def recommend_rightsizing(
     """
     resources = resources or []
     util = _index_by_id(utilization)
-    cost = _index_by_id(costs)
+    cost = _index_costs(costs)
     activity = _index_by_id(activity)
     advisor = advisor or []
     existing = (
@@ -274,6 +292,7 @@ def recommend_rightsizing(
 
     # ---- 3. Advisor cost recs (validated against utilization) ---------------
     types_by_id = {_key(r.get("resourceId")): str(r.get("type") or "").lower() or None for r in resources}
+    advisor_best = {}
     for rec in advisor:
         rid = rec.get("resourceId")
         if not rid or _is_rate_recommendation(rec):
@@ -304,13 +323,31 @@ def recommend_rightsizing(
         elif f.validated is None:
             f.evidence.append("No utilization metrics available — validate before acting.")
 
-        estimated = _advisor_savings_estimate(
-            _as_float(rec.get("savingsUsd")), f.current_monthly_usd, rightsize_savings_fraction
-        )
-        if estimated is not None and (
-            f.est_monthly_savings_usd is None or estimated > f.est_monthly_savings_usd
-        ):
-            f.est_monthly_savings_usd = estimated
+        advisor_savings = _as_float(rec.get("savingsUsd"))
+        if advisor_savings is not None:
+            # Several Advisor recs for one resource are alternatives: keep the largest, never sum.
+            advisor_savings = max(advisor_savings, advisor_best.get(_key(rid), advisor_savings))
+            advisor_best[_key(rid)] = advisor_savings
+        if f.validated is False:
+            # Measured utilization contradicts the recommendation: list it, claim nothing.
+            if advisor_best.get(_key(rid)) is not None:
+                f.evidence.append(
+                    f"Advisor estimated ${advisor_best[_key(rid)]:.2f}/mo; not counted because "
+                    "utilization contradicts it."
+                )
+            f.est_monthly_savings_usd = None
+        elif f.kind == "idle" and f.est_monthly_savings_usd is not None:
+            pass  # the action is removal, so the saving stays the full current cost
+        else:
+            estimated = _advisor_savings_estimate(
+                advisor_savings, f.current_monthly_usd, rightsize_savings_fraction
+            )
+            # Advisor's own figure wins over the one-size-down heuristic; the heuristic only
+            # fills in when Advisor gave none.
+            if estimated is not None and (
+                advisor_savings is not None or f.est_monthly_savings_usd is None
+            ):
+                f.est_monthly_savings_usd = estimated
 
     # ---- 4. Cost-led coverage sweep -----------------------------------------
     # Guarantee no expensive resource is silently dropped just because we lack an idle rule
@@ -323,6 +360,7 @@ def recommend_rightsizing(
     for rid, monthly in (costs or {}).items():
         if _key(rid) in findings:
             continue  # already evaluated/flagged by a rule or Advisor
+        monthly = cost.get(_key(rid), monthly)  # the total across casings of this id
         if existing is not None and _key(rid) not in existing:
             continue  # deleted since it billed: nothing left to rightsize
         if not isinstance(monthly, (int, float)) or monthly < review_min_monthly_usd:
@@ -340,6 +378,16 @@ def recommend_rightsizing(
             f"${monthly:.2f}/mo; type '{rtype or 'unknown'}' has no idle heuristic yet and Advisor did not flag it."
         )
         f.add_source("cost-coverage")
+
+    # A saving can never exceed what the resource costs today.
+    for f in findings.values():
+        saving, current = f.est_monthly_savings_usd, f.current_monthly_usd
+        if (isinstance(saving, (int, float)) and isinstance(current, (int, float))
+                and saving > current >= 0):
+            f.evidence.append(
+                f"Estimate ${saving:.2f}/mo capped at the current cost ${current:.2f}/mo."
+            )
+            f.est_monthly_savings_usd = current
 
     return _rank(findings.values(), min_monthly_savings_usd)
 

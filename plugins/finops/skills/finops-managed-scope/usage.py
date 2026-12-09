@@ -59,18 +59,22 @@ def resolve_resource_id(row):
 
 
 def costs_by_resource(rows):
-    """Sum normalized `cost` per resolved resource id -> {resourceId: float}.
+    """Sum normalized `cost` per resolved resource id (case-insensitive) -> {resourceId: float}.
 
     Use on prepare_usage_details(...)["included_rows"] for a ~30-day window to build the
     `costs=` map that rightsize.py, waste.py, allocate.py, and commit.py expect.
     """
 
+    # ARM resource ids are case-insensitive and billing rows mix their casing: sum every
+    # casing of one resource under the first casing seen, never as separate resources.
     totals = {}
+    display = {}
     for row in rows or ():
         rid = resolve_resource_id(row)
         cost = _decimal_or_none(row.get("cost")) if isinstance(row, dict) else None
         if not rid or cost is None:
             continue
+        rid = display.setdefault(rid.rstrip("/").casefold(), rid)
         totals[rid] = totals.get(rid, Decimal("0")) + cost
     return {rid: float(round(total, 2)) for rid, total in totals.items()}
 

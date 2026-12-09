@@ -58,8 +58,11 @@ _SOURCE_LABELS = {
 
 _TOP_THREADS = 10
 
-# Active AAU in the window under this, on an agent that pays always-on, is "barely used".
+# Active AAU per 30 days under this, on an agent that pays always-on, is "barely used". The
+# window total is scaled to 30 days first, and a window shorter than _IDLE_MIN_BILLED_DAYS says
+# nothing. A busy agent with a few billed days is not idle.
 _IDLE_ACTIVE_AAU = 50.0
+_IDLE_MIN_BILLED_DAYS = 3
 # Each agent's active share under this % makes a multi-agent footprint a consolidation candidate.
 _CONSOLIDATE_ACTIVE_PCT = 25.0
 # Projected month active AAU at/above this % of monthlyAgentUnitLimit risks a hard stop.
@@ -495,13 +498,15 @@ def _hints(by_agent, by_source, *, inventory_supplied, as_of_day, blended_rate):
             row["status"] in ("running", "unknown")
             and row["split"] == "measured"
             and row["always_on_aau"]
-            and row["active_aau"] < _IDLE_ACTIVE_AAU
+            and (row["days_billed"] or 0) >= _IDLE_MIN_BILLED_DAYS
+            and row["active_aau"] * 30.0 / row["days_billed"] < _IDLE_ACTIVE_AAU
         ):
             hints.append({
                 "type": "idle_agent",
                 "target": name,
                 "detail": (
-                    f"Only {row['active_aau']} active AAU over {row['days_billed']} billed days while "
+                    f"Only {row['active_aau']} active AAU over {row['days_billed']} billed days "
+                    f"(about {round(row['active_aau'] * 30.0 / row['days_billed'], 1)} per 30 days) while "
                     "always-on flow is charged. Consolidate its scope onto another agent or delete it."
                 ),
                 "monthly_usd": monthly_always_on(row),

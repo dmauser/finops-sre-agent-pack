@@ -427,3 +427,29 @@ def test_lifecycle_summary_dedups_dimensions_and_keeps_other_scopes():
     assert out["records"][-1] == other  # out-of-scope record passed through untouched
     sustained = _run([_det(sustained=True)])["records"][0]
     assert sustained["started_on"] == (TODAY - timedelta(days=2)).isoformat()
+
+
+# ---- v0.4.4 regression: billing data mixes the casing of ids and resource-group names ---------
+
+
+def test_casing_change_in_billing_rows_is_not_an_anomaly():
+    rid = "/subscriptions/s1/resourceGroups/rg-prod/providers/Microsoft.Compute/virtualMachines/vm1"
+    start = date(2026, 7, 1)
+
+    def rows(days, resource_id, rg):
+        return [{"date": (start + timedelta(days=i)).isoformat(), "cost": 100.0,
+                 "meterCategory": "Virtual Machines", "resourceGroup": rg,
+                 "resourceId": resource_id} for i in days]
+
+    # A steady $100/day VM whose resource group is reported upper-cased on the last three days.
+    items = rows(range(33), rid, "rg-prod") + rows(range(33, 36), rid.replace("rg-prod", "RG-PROD"), "RG-PROD")
+    assert detect.detect_anomalies(items) == []
+
+
+def test_credits_group_one_resource_group_across_casings():
+    items = [
+        {"date": "2026-07-10", "cost": -10.0, "meterCategory": "VM", "resourceGroup": "rg-prod", "resourceId": "/r/1"},
+        {"date": "2026-07-10", "cost": -5.0, "meterCategory": "VM", "resourceGroup": "RG-PROD", "resourceId": "/R/1"},
+    ]
+    out = detect.summarize_credits(items, dimensions=("resourceGroup",))
+    assert len(out["by_dimension"]["resourceGroup"]) == 1

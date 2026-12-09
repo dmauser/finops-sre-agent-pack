@@ -256,8 +256,11 @@ def test_personal_alert_and_correlation_defaults_are_removed_safely():
     assert "nirmash/azure-sre-agent-sandbox" not in script
     assert "unset it to disable email delivery" in script
     assert "unset it to disable GitHub correlation" in script
-    assert "GITHUB_REPO not set — scheduled anomaly detection will skip GitHub correlation." in script
+    assert "GITHUB_REPO not set — scheduled anomaly detection will skip GitHub correlation" in script
     assert "ALERT_EMAIL not set — scheduled findings will remain in task results" in script
+    # Both warnings say that an installed task keeps what it has (see the re-run tests below).
+    assert "an installed task keeps the repository it has" in script
+    assert "an installed task keeps the recipient it has" in script
     anomaly = _prompt("ANOMALY_PROMPT")
     assert "__GITHUB_REPO__" in anomaly
     assert "__ALERT_EMAIL__" in anomaly
@@ -265,7 +268,9 @@ def test_personal_alert_and_correlation_defaults_are_removed_safely():
 
 def test_scheduled_task_payloads_support_per_task_model_tiers(monkeypatch):
     script = _script()
-    assert 'MODEL_TIER="${MODEL_TIER:-ReasoningHeavy}"' in script
+    # Unset stays unset so the renderer can tell "not chosen" (keep an installed task's tier,
+    # ReasoningHeavy for a new one) from an explicit choice.
+    assert 'MODEL_TIER="${MODEL_TIER:-}"' in script
     assert 'python3 "$TASK_RENDERER" install-plan' in script
 
     spec = importlib.util.spec_from_file_location("finops_task_renderer", TASK_RENDERER)
@@ -587,11 +592,17 @@ def test_installer_uses_external_secure_temp_and_removes_marketplace_credentials
     assert 'INSTALL_WORK_DIR="$(mktemp -d "$TEMP_ROOT/finops-install.XXXXXXXX")"' in script
     assert 'INSTALL_WORK_DIR="$SCRIPT_DIR/' not in script
     assert 'trap \'rm -rf -- "$INSTALL_WORK_DIR"\' EXIT' in script
-    request = script.index('api POST /api/v2/plugins/marketplaces "$mk_body"')
-    cleanup = script.index('rm -f -- "$mk_body"', request)
-    response_case = script.index('case "$HTTP_CODE" in', request)
-    assert request < cleanup < response_case
-    assert script.count('rm -f -- "$mk_body"') == 2
+    # Each body that can hold the PAT is removed right after its request, before the response
+    # is inspected, and the request cannot stop the installer before that removal.
+    for request_line, body in (
+        ('API_SOFT_FAIL=1 api POST /api/v2/plugins/marketplaces "$mk_body"', "mk_body"),
+        ('API_SOFT_FAIL=1 api POST /api/v2/plugins/install-direct "$direct_body"', "direct_body"),
+    ):
+        request = script.index(request_line)
+        cleanup = script.index(f'rm -f -- "${body}"', request)
+        response_case = script.index('case "$HTTP_CODE" in', request)
+        assert request < cleanup < response_case
+        assert "die" not in script[request:cleanup]
 
 
 def test_install_plan_reuses_one_list_and_verifies_retirement(tmp_path, monkeypatch):
@@ -718,7 +729,7 @@ def _run_upsert(tmp_path, *, enable, task_id="", current_agent="", status=""):
         f"python3(){{ \"{bash_path(PYTHON)}\" \"$@\"; }}\n"
         "api(){ echo \"$1 $2\" >> calls.log; HTTP_CODE=200;"
         " RESP_BODY='{\"taskId\":\"new-id\"}'; }\n"
-        "TASK_AGENT_NAME=finops-investigator\n"
+        "TASK_AGENT_NAME=finops-investigator; API_RETRY_SECONDS=0\n"
         f"ENABLE_TASKS={enable}\n"
         + script[start:end]
         + f'upsert_task body.json "FinOps: T" finops-investigator "0 9 * * 1" '

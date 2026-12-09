@@ -1828,3 +1828,58 @@ def test_optimization_anomaly_chart_uses_the_dimension_with_the_most_impact():
         _optimization_with_anomalies(rows), refreshed_at=REFRESHED_AT))
     assert chart["title"] == "Anomaly impact by service (USD)"
     assert chart["labels"] == ["Virtual Machines", "Storage"]
+
+
+# ---- v0.4.4: budget report shows unknown amounts and never mixes budget periods ----------------
+
+
+_BUDGET_AS_OF = __import__("datetime").date(2026, 7, 15)
+
+
+def _budget_row(name, amount, current, *, grain="Monthly", subscription="s1", forecast=None):
+    props = {"amount": amount, "timeGrain": grain,
+             "currentSpend": {"amount": current, "unit": "USD"}}
+    if forecast is not None:
+        props["forecastSpend"] = {"amount": forecast, "unit": "USD"}
+    return {"name": name, "properties": props,
+            "id": f"/subscriptions/{subscription}/providers/Microsoft.Consumption/budgets/{name}"}
+
+
+def test_budget_report_keeps_other_periods_and_unreadable_amounts_out_of_the_total():
+    budget = _load_skill("finops-budget-governance", "budget")
+    result = budget.evaluate_budgets(
+        [_budget_row("monthly", 1000.0, 600.0, forecast=900.0),
+         _budget_row("annual", 12000.0, 6600.0, grain="Annually", forecast=11500.0),
+         _budget_row("broken", None, 99999.0, subscription="s2")],
+        as_of=_BUDGET_AS_OF,
+    )
+    model = models.build_budget_status_model(result, **_context())
+    metrics = {m["label"]: m for m in model["metrics"]}
+    assert metrics["Portfolio budget"]["value"] == "$1,000.00"
+    assert metrics["Current spend"]["value"] == "$600.00"
+    assert metrics["Portfolio budget"]["detail"] == (
+        "Monthly budgets only; 1 budget on another period shown below"
+    )
+    assert metrics["Portfolio states"]["detail"].endswith("1 with no readable amount")
+    statuses = {cell for section in model["sections"] for row in section["rows"] for cell in row}
+    assert {"unknown", "on_track"} <= statuses
+    renderer.render_report(model)
+
+
+def test_budget_report_renders_when_no_budget_has_a_readable_amount():
+    budget = _load_skill("finops-budget-governance", "budget")
+    result = budget.evaluate_budgets([_budget_row("broken", None, 500.0)], as_of=_BUDGET_AS_OF)
+    model = models.build_budget_status_model(result, **_context())
+    assert {m["label"]: m["value"] for m in model["metrics"]}["Portfolio budget"] == "—"
+    renderer.render_report(model)
+
+
+def test_budget_report_shows_the_management_group_overlap_warning():
+    budget = _load_skill("finops-budget-governance", "budget")
+    group = _budget_row("mg", 5000.0, 3000.0, forecast=4500.0)
+    group["id"] = ("/providers/Microsoft.Management/managementGroups/corp"
+                   "/providers/Microsoft.Consumption/budgets/mg")
+    result = budget.evaluate_budgets([group, _budget_row("sub", 1000.0, 600.0, forecast=900.0)],
+                                     as_of=_BUDGET_AS_OF)
+    model = models.build_budget_status_model(result, **_context())
+    assert any("management_group_subscriptions" in w for w in model["warnings"])

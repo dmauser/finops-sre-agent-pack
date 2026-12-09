@@ -12,7 +12,8 @@ _STATUS_ORDER = {
     "over_budget": 0,
     "forecast_over": 1,
     "at_risk": 2,
-    "on_track": 3,
+    "unknown": 3,
+    "on_track": 4,
 }
 _VERIFY_HINTS = {
     "commitment_opportunity",
@@ -1227,6 +1228,7 @@ def build_budget_status_model(
         generated.append(
             "Budgets use more than one currency; portfolio totals are not summed across currencies."
         )
+    generated.extend(_strings(summary.get("warnings"), "result.summary.warnings"))
     if has_run_rate:
         generated.append("Run-rate forecasts are estimates, not Azure forecastSpend.")
     if has_zero_spend:
@@ -1260,14 +1262,16 @@ def build_budget_status_model(
         currencies = {row["currency"] for row in budgets}
         summary_currency = currencies.pop() if len(currencies) == 1 else ""
     mixed_currency = not summary_currency and bool(budgets)
+    # No budget entered the totals (for example every amount is unreadable): show no total.
+    no_totals = mixed_currency or summary.get("totals_by_currency") == {}
     total_amount = _decimal(
-        summary.get("total_amount"), "result.summary.total_amount", optional=mixed_currency
+        summary.get("total_amount"), "result.summary.total_amount", optional=no_totals
     )
     total_current = _decimal(
-        summary.get("total_current"), "result.summary.total_current", optional=mixed_currency
+        summary.get("total_current"), "result.summary.total_current", optional=no_totals
     )
     total_forecast = _decimal(
-        summary.get("total_forecast"), "result.summary.total_forecast", optional=mixed_currency
+        summary.get("total_forecast"), "result.summary.total_forecast", optional=no_totals
     )
     if mixed_currency:
         total_amount = total_current = total_forecast = None
@@ -1279,8 +1283,18 @@ def build_budget_status_model(
     at_risk = _integer(summary.get("at_risk"), "result.summary.at_risk")
     on_track = _integer(summary.get("on_track"), "result.summary.on_track")
     nested = _integer(summary.get("nested_excluded"), "result.summary.nested_excluded")
+    unknown = _integer(summary.get("unknown") or 0, "result.summary.unknown")
+    other_grain = _integer(
+        summary.get("other_grain_excluded") or 0, "result.summary.other_grain_excluded"
+    )
+    total_grain = _text(summary.get("total_grain"), "result.summary.total_grain", default="")
     if mixed_currency:
         portfolio_detail = "Mixed currencies"
+    elif other_grain:
+        portfolio_detail = (
+            f"{(total_grain or 'one grain').capitalize()} budgets only; {other_grain} "
+            f"budget{'s' if other_grain != 1 else ''} on another period shown below"
+        )
     elif nested:
         portfolio_detail = (
             f"Top-level budgets only; {nested} nested budget{'s' if nested != 1 else ''} "
@@ -1288,6 +1302,9 @@ def build_budget_status_model(
         )
     else:
         portfolio_detail = "Configured amount"
+    states_detail = f"{at_risk} at risk, {on_track} on track"
+    if unknown:
+        states_detail += f", {unknown} with no readable amount"
 
     budget_compare = None
     compare_rows = [
@@ -1336,7 +1353,7 @@ def build_budget_status_model(
             {
                 "label": "Portfolio states",
                 "value": str(len(budgets)),
-                "detail": f"{at_risk} at risk, {on_track} on track",
+                "detail": states_detail,
             },
         ],
         {

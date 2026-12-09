@@ -65,12 +65,19 @@ _GRAIN_MONTHS = {
 
 
 def _num(value):
-    """Return value as float, or None if it isn't a real number."""
+    """Return value as a finite float, or None. Numeric strings ("1500.0") are parsed."""
     if isinstance(value, bool):
         return None
     if isinstance(value, (int, float)):
-        return float(value)
-    return None
+        number = float(value)
+    elif isinstance(value, str):
+        try:
+            number = float(value.strip())
+        except ValueError:
+            return None
+    else:
+        return None
+    return number if number == number and number not in (float("inf"), float("-inf")) else None
 
 
 def _spend_amount(block):
@@ -137,9 +144,11 @@ def _grain_window(time_grain, time_period, as_of):
 
 
 def _grain_fraction_elapsed(time_grain, time_period, as_of):
-    """Fraction (0, 1] of the current time-grain window that has elapsed as of `as_of`.
+    """Fraction (0, 1] of the current time-grain window with complete cost data at `as_of`.
 
-    Counts `as_of` as an elapsed day and uses the real calendar length of the window.
+    Cost data lags, so `as_of` itself is partial at best: only the days before it count as
+    elapsed (never fewer than one). Counting `as_of` as a full day understates the run rate,
+    by half on the second day of a window. Uses the real calendar length of the window.
     Returns None if the window can't be determined.
     """
     window = _grain_window(time_grain, time_period, as_of)
@@ -149,7 +158,7 @@ def _grain_fraction_elapsed(time_grain, time_period, as_of):
     days_in_window = (window_end - window_start).days
     if days_in_window <= 0:
         return None
-    elapsed = (as_of - window_start).days + 1
+    elapsed = (as_of - window_start).days
     elapsed = max(1, min(elapsed, days_in_window))
     return elapsed / days_in_window
 
@@ -167,7 +176,8 @@ def _notifications(props):
         yield name, threshold, ttype, enabled
 
 
-def evaluate_budgets(budgets=None, *, as_of=None, mtd_spend=None):
+def evaluate_budgets(budgets=None, *, as_of=None, mtd_spend=None,
+                     management_group_subscriptions=None):
     """Evaluate read-only Azure budgets against amount, forecast, and their own thresholds.
 
     budgets    the `value[]` list from GET Microsoft.Consumption/budgets (the full
@@ -175,6 +185,11 @@ def evaluate_budgets(budgets=None, *, as_of=None, mtd_spend=None):
     as_of      date the evaluation is anchored to (defaults to today) — drives run-rate forecast
     mtd_spend  optional {budgetName: actual_month_to_date_usd} from an independent UsageDetails
                pull, used only to cross-check Azure's currentSpend and flag large discrepancies
+    management_group_subscriptions
+               optional {management group name or scope id: [subscription ids]} (all descendant
+               subscriptions). With it, a subscription or resource-group budget under a
+               management-group budget is treated as nested; without it the helper cannot tell
+               and adds a warning when both kinds are present
 
     Returns a dict:
       {
@@ -184,11 +199,17 @@ def evaluate_budgets(budgets=None, *, as_of=None, mtd_spend=None):
                       breached_notifications: [{name, threshold, type}],
                       mtd_crosscheck: {agent_mtd, azure_current, delta, delta_pct} | None } ... ],
         "summary": {currency, total_amount, total_current, total_forecast,
-                    totals_by_currency, nested_excluded, over_budget, forecast_over, at_risk,
-                    on_track},
+                    totals_by_currency, total_grain, other_grain_excluded, nested_excluded,
+                    over_budget, forecast_over, at_risk, on_track, unknown, warnings},
                    # total_* are None when budgets span currencies (see totals_by_currency)
-                   # total_* leave out budgets nested inside another budget's scope; each such
-                   # budget carries nested_in=<parent name> (None otherwise)
+                   # total_* leave out budgets nested inside another budget (a narrower scope,
+                   # a filtered or duplicate budget on the same scope); each carries
+                   # nested_in=<parent name> (None otherwise)
+                   # total_* cover one time grain (total_grain, monthly when any top-level
+                   # budget is monthly): a monthly and an annual amount are never added.
+                   # Every budget carries time_grain and in_totals.
+                   # status "unknown": the budget has no readable amount, so it cannot be
+                   # called on track
         "gates": [ {name, reason, status} ... ],   # budgets needing a human decision
         "no_budgets": bool,                          # True + guidance when nothing is defined
       }
@@ -210,7 +231,9 @@ def evaluate_budgets(budgets=None, *, as_of=None, mtd_spend=None):
                 "currency": None,
                 "total_amount": 0.0, "total_current": 0.0, "total_forecast": 0.0,
                 "totals_by_currency": {},
+                "total_grain": None, "other_grain_excluded": 0, "nested_excluded": 0,
                 "over_budget": 0, "forecast_over": 0, "at_risk": 0, "on_track": 0,
+                "unknown": 0, "warnings": [],
             },
             "gates": [],
             "no_budgets": True,
@@ -251,6 +274,7 @@ def evaluate_budgets(budgets=None, *, as_of=None, mtd_spend=None):
         evaluated.append({
             "name": name,
             "scope": _scope_of(b, props),
+            "time_grain": _grain_name(props.get("timeGrain")),
             "amount": round(amount, 2) if amount is not None else None,
             "currency": currency,
             "current_spend": round(current, 2),
@@ -266,18 +290,65 @@ def evaluate_budgets(budgets=None, *, as_of=None, mtd_spend=None):
         tally[status] += 1
         unfiltered.append(not props.get("filter"))
 
-    # A resource-group budget inside a subscription budget is the same money counted twice, so
-    # nested budgets are evaluated individually but left out of the portfolio totals. Only an
-    # unfiltered parent is known to cover its children; a filtered parent may not.
+    # The same money must enter the portfolio totals once. A budget is evaluated individually
+    # but left out of the totals when an unfiltered budget already covers it: a narrower scope
+    # (resource group in a subscription, subscription in a management group), a filtered budget
+    # on the same scope, or a second unfiltered budget on the same scope and time grain. Only
+    # an unfiltered parent is known to cover its children; a filtered parent may not.
     scopes = [str(e["scope"]).rstrip("/").casefold() for e in evaluated]
+    members = _management_group_members(management_group_subscriptions)
+    warnings = []
+
+    def rank(k):
+        amount = evaluated[k]["amount"]
+        return (-(amount if amount is not None else -1.0), str(evaluated[k]["name"]).casefold(), k)
+
+    def covers(j, i):
+        parent, child = scopes[j], scopes[i]
+        if j == i or not unfiltered[j] or not parent.startswith("/"):
+            return False
+        if child.startswith(parent + "/"):
+            return True
+        if child == parent:
+            if not unfiltered[i]:
+                return True
+            # Two unfiltered budgets on one scope and grain watch the same spend: the larger
+            # amount (then the name) stands for it, whatever order they were listed in.
+            return evaluated[i]["time_grain"] == evaluated[j]["time_grain"] and rank(j) < rank(i)
+        group = _management_group_of(parent)
+        return bool(group) and _subscription_of(child) in members.get(group, ())
+
     for i, e in enumerate(evaluated):
         e["nested_in"] = next(
-            (evaluated[j]["name"] for j, parent in enumerate(scopes)
-             if j != i and unfiltered[j] and parent.startswith("/")
-             and scopes[i].startswith(parent + "/")),
-            None,
+            (evaluated[j]["name"] for j in range(len(evaluated)) if covers(j, i)), None
         )
-        if e["nested_in"] is not None:
+    unmapped = sorted({
+        evaluated[j]["name"] for j, parent in enumerate(scopes)
+        if unfiltered[j] and _management_group_of(parent)
+        and _management_group_of(parent) not in members
+        and any(_subscription_of(child) for child in scopes)
+    })
+    if unmapped:
+        warnings.append(
+            "Management-group budget(s) " + ", ".join(unmapped) + " and subscription or "
+            "resource-group budgets are both in the portfolio totals; pass "
+            "management_group_subscriptions so budgets inside those groups are not counted twice."
+        )
+
+    # A monthly and an annual amount are not the same kind of number, so the totals cover one
+    # time grain: monthly when any top-level budget is monthly, else the most common grain.
+    top_level = [e for e in evaluated if e["nested_in"] is None]
+    grains = [e["time_grain"] for e in top_level]
+    total_grain = None
+    if grains:
+        total_grain = "monthly" if "monthly" in grains else max(
+            sorted(set(grains), key=str), key=grains.count
+        )
+    for e in evaluated:
+        # A budget with no readable amount would add spend against a zero budget.
+        e["in_totals"] = (e["nested_in"] is None and e["time_grain"] == total_grain
+                          and e["amount"] is not None)
+        if not e["in_totals"]:
             continue
         bucket = totals_by_currency.setdefault(
             e["currency"], {"total_amount": 0.0, "total_current": 0.0, "total_forecast": 0.0}
@@ -286,6 +357,7 @@ def evaluate_budgets(budgets=None, *, as_of=None, mtd_spend=None):
         bucket["total_current"] += e["current_spend"]
         bucket["total_forecast"] += e["forecast_spend"] or 0.0
     nested = sum(1 for e in evaluated if e["nested_in"] is not None)
+    other_grain = sum(1 for e in top_level if e["time_grain"] != total_grain)
 
     for bucket in totals_by_currency.values():
         for key in bucket:
@@ -310,11 +382,15 @@ def evaluate_budgets(budgets=None, *, as_of=None, mtd_spend=None):
             "total_current": single["total_current"] if single else None,
             "total_forecast": single["total_forecast"] if single else None,
             "totals_by_currency": dict(sorted(totals_by_currency.items())),
+            "total_grain": total_grain,
+            "other_grain_excluded": other_grain,
             "nested_excluded": nested,
             "over_budget": tally["over_budget"],
             "forecast_over": tally["forecast_over"],
             "at_risk": tally["at_risk"],
             "on_track": tally["on_track"],
+            "unknown": tally["unknown"],
+            "warnings": warnings,
         },
         "gates": gates,
         "no_budgets": False,
@@ -348,9 +424,13 @@ def _breached_notifications(props, pct_used, pct_forecast):
 
 
 def _classify(amount, current, forecast, pct_used, breached):
-    """Bucket a budget: over_budget > forecast_over > at_risk > on_track."""
+    """Bucket a budget: over_budget > forecast_over > at_risk > unknown > on_track.
+
+    A budget with no readable amount is "unknown": nothing can be said about it, and calling
+    it on track would hide an overrun.
+    """
     if amount is None:
-        return "on_track"
+        return "unknown"
     if current >= amount:
         return "over_budget"
     if forecast is not None and forecast >= amount:
@@ -390,7 +470,47 @@ def _gate_reason(e):
     return f"forecast {e['forecast_spend']} {e['currency']} vs {e['amount']} budget ({e['pct_forecast']}%, {e['forecast_source']})"
 
 
-_SEVERITY = {"over_budget": 3, "forecast_over": 2, "at_risk": 1, "on_track": 0}
+_SEVERITY = {"over_budget": 4, "forecast_over": 3, "at_risk": 2, "unknown": 1, "on_track": 0}
+
+_GRAIN_NAMES = {
+    "monthly": "monthly", "billingmonth": "monthly",
+    "quarterly": "quarterly", "billingquarter": "quarterly",
+    "annually": "annually", "billingannual": "annually",
+}
+
+
+def _grain_name(time_grain):
+    """Normalized time grain: monthly, quarterly, annually, or None when not recognized."""
+    return _GRAIN_NAMES.get(str(time_grain or "").strip().lower())
+
+
+def _management_group_of(scope):
+    """Management-group name (casefolded) of a management-group scope id, else ""."""
+    marker = "/providers/microsoft.management/managementgroups/"
+    scope = str(scope or "").rstrip("/").casefold()
+    if not scope.startswith(marker):
+        return ""
+    return scope[len(marker):].split("/")[0]
+
+
+def _subscription_of(scope):
+    """Subscription id (casefolded) of a subscription or resource-group scope id, else ""."""
+    parts = str(scope or "").strip("/").casefold().split("/")
+    return parts[1] if len(parts) >= 2 and parts[0] == "subscriptions" else ""
+
+
+def _management_group_members(mapping):
+    """{management group name: {subscription id}} from names/scope ids, case-insensitively."""
+    members = {}
+    for group, subscriptions in (mapping or {}).items():
+        name = _management_group_of(group) or str(group or "").strip().strip("/").casefold()
+        if isinstance(subscriptions, str):
+            subscriptions = [subscriptions]
+        ids = members.setdefault(name, set())
+        for subscription in subscriptions or ():
+            text = str(subscription or "").strip()
+            ids.add(_subscription_of(text) or text.strip("/").casefold())
+    return members
 
 
 def _severity(status):

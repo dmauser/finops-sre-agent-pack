@@ -107,6 +107,14 @@ TAGS = {
 }
 
 
+# Commitment coverage is measured against categories a commitment can cover (compute, databases).
+_METER_CATEGORIES = {
+    AKS: "Azure Kubernetes Service", SQL: "SQL Database", COSMOS: "Azure Cosmos DB",
+    AOAI: "Azure OpenAI", AGW: "Application Gateway", LAW: "Log Analytics", STORAGE: "Storage",
+    FOUNDRY: "Azure AI Foundry",
+}
+
+
 def overview():
     by_service = [
         ("Virtual Machines", 10807.50), ("Azure Kubernetes Service", 9120.40),
@@ -322,7 +330,8 @@ def commitments_result():
     usage_rows = []
     for key, cost in COSTS.items():
         model = "Reservation" if key == VM_WEB1 else "OnDemand"
-        category = "Virtual Machines" if "virtualMachines" in key else "Other"
+        category = ("Virtual Machines" if "virtualMachines" in key
+                    else _METER_CATEGORIES.get(key, "Other"))
         usage_rows.append({"resourceId": key, "pricingModel": model, "meterCategory": category,
                            "chargeType": "Usage", "cost": cost})
     usage_rows.append({"resourceId": "", "pricingModel": "Reservation",

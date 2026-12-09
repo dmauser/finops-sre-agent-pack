@@ -92,7 +92,7 @@ The output includes a shell-safe application script with exact target/body, an e
 an exact confirmation phrase, an atomic conditional PUT (`If-Match` eTag for update or
 `If-None-Match=*` for create), and post-write GET comparison that exits nonzero on mismatch.
 The human runs it under their own Azure CLI identity and existing Cost Management Contributor access.
-The pack does not execute the script, expose a write tool, grant write RBAC, or plan delete, bulk,
+The pack does not execute the script, expose a write tool, grant budget-write RBAC, or plan delete, bulk,
 filtered-create, or scheduled mutations.
 
 ## Roadmap & backlog
@@ -277,8 +277,15 @@ to create the Reader role assignment on the agent ARM resource.
 AGENT_RESOURCE_ID=/subscriptions/<sub>/resourceGroups/<rg>/providers/Microsoft.App/agents/<agent> \
   ./install-api.sh
 
-# Installing from a private fork (REPO_SLUG=<owner>/<repo>)? Pass a GitHub PAT so the server can clone it:
-GITHUB_PAT=$(gh auth token) AGENT_RESOURCE_ID=<id> ./install-api.sh
+# Installing from a private fork (REPO_SLUG=<owner>/<repo>)? The agent service needs a GitHub PAT to
+# clone it, and it stores that PAT. Use a fine-grained PAT limited to the fork with Contents: Read-only
+# (not a classic PAT or your GitHub CLI token, which reach every repository you can). Read it from a
+# prompt so it stays out of your shell history:
+read -rs GITHUB_PAT && export GITHUB_PAT
+REPO_SLUG=<owner>/<repo> AGENT_RESOURCE_ID=<id> ./install-api.sh
+
+# Control what runs: install from your reviewed fork with auto-update off (direct installs only).
+REPO_SLUG=<owner>/<repo> PLUGIN_SOURCE=direct PLUGIN_AUTO_UPDATE=0 AGENT_RESOURCE_ID=<id> ./install-api.sh
 
 # Also grant Cost Management Reader at every required UsageDetails transport scope:
 MI_OBJECT_ID=<agent-mi-object-id> AGENT_RESOURCE_ID=<id> ./install-api.sh
@@ -291,9 +298,15 @@ GRANT_COMMITMENT_READERS=1 MI_OBJECT_ID=<agent-mi-object-id> AGENT_RESOURCE_ID=<
 Configuration: required `AGENT_RESOURCE_ID`; optional `ENDPOINT` (consistency check only),
 `PLUGIN_SOURCE=marketplace` (or `direct` to install from the GitHub URL with auto-update, like the
 portal's *Install from URL*; `deploy/deploy.sh` uses `direct`), `PLUGIN_PATH=plugins/finops`,
+`PLUGIN_AUTO_UPDATE=1` (direct installs only: `1` follows the source repository's `main`, `0` keeps the
+installed commit until you re-run the installer; to control what runs, install from your own fork with
+`REPO_SLUG=<owner>/<fork> PLUGIN_SOURCE=direct PLUGIN_AUTO_UPDATE=0`),
 `TASK_IDS=all` (comma-separated task ids from `scheduled-tasks/task-manifest.json` to install a subset),
 `ENABLE_TASKS=0` (new tasks are created **Paused**; `1` starts them Active and resumes selected paused
 tasks; re-runs otherwise keep each task's current state),
+`RESET_TASK_SETTINGS=0` (see [Re-running the installer](#re-running-the-installer)),
+`API_CONNECT_TIMEOUT=15`, `API_MAX_TIME=120`, `API_GET_ATTEMPTS=3`, `API_RETRY_SECONDS=3` (agent API
+timeouts in seconds, tries for a read that fails in transit, and the wait between tries),
 `MARKETPLACE_NAME=finops-pack`, `PLUGIN_NAME=finops`, `REPO_SLUG=dmauser/finops-sre-agent-pack`,
 `GITHUB_PAT`, `FINOPS_AGENT_NAME=finops-investigator`, `TASK_AGENT_NAME=finops-investigator`,
 `FINOPS_MCP_TOOLS`, `FINOPS_CONNECTORS`, `TASK_NAME`,
@@ -305,8 +318,12 @@ tasks; re-runs otherwise keep each task's current state),
 (weekly Cost Optimization Live Report), `AI_REPORT_TASK_NAME`, `AI_REPORT_CRON="0 18 * * 1"`
 (weekly AI Spend Live Report), `SRE_AGENT_REPORT_TASK_NAME`, `SRE_AGENT_REPORT_CRON="30 18 * * 1"`
 (weekly SRE Agent Spend Live Report), `RELIABILITY_REPORT_TASK_NAME`, `RELIABILITY_REPORT_CRON="0 19 * * 1"`
-(weekly Cost vs Reliability Live Report), `ALLOCATION_REPORT_TASK_NAME`, `ALLOCATION_REPORT_CRON="30 15 * * 1"`$n(weekly Cost Allocation Live Report), `WASTE_REPORT_TASK_NAME`, `WASTE_REPORT_CRON="30 16 * * 1"`$n(weekly Waste Cleanup Live Report), `COMMITMENT_REPORT_TASK_NAME`, `COMMITMENT_REPORT_CRON="30 17 * * 1"`$n(weekly Commitments Live Report), `MONTHLY_REVIEW_TASK_NAME`, `MONTHLY_REVIEW_CRON="0 15 1 * *"`, `EXEC_VALUE_TASK_NAME`, `EXEC_VALUE_CRON="30 19 3 1,4,7,10 *"`$n(quarterly Executive Value Live Report)
-(monthly FinOps review), `REPORT_NAME`, `RIGHTSIZE_REPORT_NAME`,
+(weekly Cost vs Reliability Live Report), `ALLOCATION_REPORT_TASK_NAME`, `ALLOCATION_REPORT_CRON="30 15 * * 1"`
+(weekly Cost Allocation Live Report), `WASTE_REPORT_TASK_NAME`, `WASTE_REPORT_CRON="30 16 * * 1"`
+(weekly Waste Cleanup Live Report), `COMMITMENT_REPORT_TASK_NAME`, `COMMITMENT_REPORT_CRON="30 17 * * 1"`
+(weekly Commitments Live Report), `MONTHLY_REVIEW_TASK_NAME`, `MONTHLY_REVIEW_CRON="0 15 1 * *"`
+(monthly FinOps review), `EXEC_VALUE_TASK_NAME`, `EXEC_VALUE_CRON="30 19 3 1,4,7,10 *"`
+(quarterly Executive Value Live Report), `REPORT_NAME`, `RIGHTSIZE_REPORT_NAME`,
 `BUDGET_REPORT_NAME`, `COST_OPT_NAME`, `AI_REPORT_NAME`, `SRE_AGENT_REPORT_NAME`, `RELIABILITY_REPORT_NAME`,
 `ALLOCATION_REPORT_NAME`, `WASTE_REPORT_NAME`, `COMMITMENT_REPORT_NAME`, `ANOMALY_REPORT_NAME`,
 `MONTHLY_REVIEW_NAME`,
@@ -339,6 +356,32 @@ python3 plugins/finops/scheduled-tasks/render_tasks.py check
 
 `SUB_ID` is deprecated and ignored. Scheduled scope comes only from the current
 `managedResources` value read through `AGENT_RESOURCE_ID`.
+
+#### Re-running the installer
+
+A re-run updates the plugin, the subagent and the selected tasks without resetting what you
+configured:
+
+- **Tasks.** A task that already exists keeps its schedule, model tier, email recipient, GitHub
+  repository and Active or Paused state, unless you set its variable again (`*_CRON`,
+  `*_MODEL_TIER` or `MODEL_TIER`, `ALERT_EMAIL`, `GITHUB_REPO`, `ENABLE_TASKS=1`). The installer
+  prints `= <task>: kept …` for each value it kept that differs from the pack default, and
+  `! <task>: …` when a value could not be read back and names what it becomes. The recipient and
+  repository are read from the pack's own wording in the task's instructions; if you rewrote those
+  instructions in the portal, set `ALERT_EMAIL` and `GITHUB_REPO` again.
+- **Task instructions** are always replaced with the pack's current prompt, so portal edits to a
+  prompt do not survive a re-run.
+- **`RESET_TASK_SETTINGS=1`** skips all of that and applies the pack defaults plus the variables set
+  for that run.
+- **Task names.** A task is matched by name. If you installed with a custom `*_TASK_NAME`, pass it
+  again, or the installer creates a second task under the default name.
+- **Subagent.** Connectors and MCP tools already on `finops-investigator` are kept and merged with
+  `FINOPS_CONNECTORS` / `FINOPS_MCP_TOOLS`; remove one in the portal to drop it. The five core tools
+  are always reset to the fixed read-only set.
+- **New tasks start Paused.** If a new task cannot be paused after three attempts, the installer
+  deletes it and stops, so a failed run never leaves a task running unattended.
+- **Retired task.** The old `FinOps: Rightsizing Review (Weekly)` task is deleted only when its
+  replacement, `rightsizing-savings-report`, is in `TASK_IDS` for that run.
 
 The installer detects the sandbox execution tool exposed by the target runtime. It prefers
 `ExecutePythonCode` and safely falls back to `RunInTerminal` for bundled Python analysis; Azure

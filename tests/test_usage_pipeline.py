@@ -403,3 +403,10 @@ def test_tool_output_chains_separate_concurrent_threads(tmp_path):
     assert [len(c) for c in only_a] == [3]
     pages = usage.load_usage_tool_output_pages(USAGE_A + "?api-version=2023-11-01", only_a[0])
     assert usage.prepare_usage_details(pages, ["/subscriptions/aaa"])["chain_complete"]
+
+
+def test_costs_by_resource_merges_casings_of_one_resource():
+    # v0.4.4 regression: billing rows mix the casing of one ARM id.
+    arm = "/subscriptions/sub/resourceGroups/managed/providers/Microsoft.Compute/disks/d1"
+    rows = [{"instanceName": arm, "cost": "60"}, {"instanceName": arm.upper(), "cost": "40"}]
+    assert usage.costs_by_resource(rows) == {arm: 100.0}

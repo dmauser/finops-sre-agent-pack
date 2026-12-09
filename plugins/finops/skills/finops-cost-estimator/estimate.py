@@ -727,8 +727,14 @@ def estimate(changes, price_rows, *, current_costs=None, currency=None, alternat
             current = _current_cost(current_costs, change.get("resource_id"), change.get("address"))
             if current is not None:
                 line["current_run_rate"] = _round(current)
-                baseline = current
-                line["baseline_source"] = "usage_details"
+                # The after-state is a list price. Subtracting a discounted or reserved actual
+                # run-rate from it invents an increase for a change that costs nothing (a tag
+                # edit, a same-SKU replace). When the before-state has a list price too, the
+                # delta is the list-price change; the run-rate is the baseline only for a
+                # delete or when the before-state cannot be priced.
+                if action == "delete" or baseline is None:
+                    baseline = current
+                    line["baseline_source"] = "usage_details"
         if after_monthly is not None and baseline is not None:
             line["delta_monthly"] = _round(after_monthly - baseline)
         line["status"] = "priced" if line["delta_monthly"] is not None else "unknown"

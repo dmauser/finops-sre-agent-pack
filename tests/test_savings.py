@@ -160,3 +160,41 @@ def test_ledger_records_round_trip_through_the_rendered_report():
         ("waste", "realized", 40.0), ("rightsizing", "realized", 150.0)]
     assert parsed[1]["resourceId"] == VM  # original casing survives the round trip
     assert sv.parse_savings_ledger("finops-savings-ledger:v1 key=x status=bogus") == []
+
+
+# ---- v0.4.4 regression: one resource flagged by two skills is one saving -----------------------
+
+_AGW = "/subscriptions/000/resourceGroups/app/providers/Microsoft.Network/applicationGateways/agw1"
+
+
+def _summary(ledger):
+    s = ledger["summary"]
+    return s["identified_usd"], s["realized_monthly_usd"], s["realization_rate_pct"]
+
+
+def test_two_findings_for_one_resource_and_source_keep_the_larger_estimate():
+    findings = [{"resourceId": _AGW, "estMonthlySavings": 250.0},
+                {"resourceId": _AGW.upper(), "estMonthlySavingsUsd": 200.0}]
+    first = sv.savings_ledger([], findings, as_of="2026-07-01", resource_costs={_AGW: 250.0})
+    assert _summary(first) == (250.0, 0.0, None)
+    closed = sv.savings_ledger(first["entries"], [], as_of="2026-08-01", resource_costs={})
+    assert _summary(closed) == (0.0, 250.0, 100.0)
+
+
+def test_one_resource_from_two_sources_is_not_identified_or_realized_twice():
+    findings = [{"resourceId": _AGW, "estMonthlySavings": 250.0, "source": "waste"},
+                {"resourceId": _AGW, "estMonthlySavingsUsd": 250.0, "source": "rightsizing"}]
+    first = sv.savings_ledger([], findings, as_of="2026-07-01", resource_costs={_AGW: 250.0})
+    assert len(first["entries"]) == 2  # both recommendations stay visible
+    assert _summary(first) == (250.0, 0.0, None)
+    closed = sv.savings_ledger(first["entries"], [], as_of="2026-08-01", resource_costs={})
+    # The resource cost $250: its deletion cannot realize $500.
+    assert _summary(closed) == (0.0, 250.0, 100.0)
+    assert closed["summary"]["newly_realized_usd"] == 250.0
+
+
+def test_different_resources_still_add_up():
+    findings = [{"resourceId": VM, "estMonthlySavingsUsd": 100.0},
+                {"resourceId": DISK, "estMonthlySavingsUsd": 40.0}]
+    ledger = sv.savings_ledger([], findings, as_of="2026-07-01")
+    assert ledger["summary"]["identified_usd"] == 140.0

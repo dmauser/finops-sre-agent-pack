@@ -449,3 +449,53 @@ def test_scorecard_actions_carry_kpi_names():
     action = next(a for a in card["actions"] if a["kpi"] == "allocated_pct")
     kpi = next(k for k in card["kpis"] if k["id"] == "allocated_pct")
     assert action["name"] == kpi["name"] != action["kpi"]
+
+
+# ---- v0.4.4 regressions ----------------------------------------------------------------------
+
+_AGW = "/subscriptions/s1/resourceGroups/rg/providers/Microsoft.Network/applicationGateways/agw1"
+
+
+def _kpi(result, kpi_id):
+    return next(row for row in result["kpis"] if row["id"] == kpi_id)
+
+
+def test_waste_kpi_counts_waste_that_rightsizing_only_lists_for_review():
+    waste = {"findings": [{"resourceId": _AGW, "kind": "idle", "estMonthlySavings": 250.0}]}
+    review = [{"resourceId": _AGW, "kind": "review", "estMonthlySavingsUsd": None}]
+    out = sc.kpi_scorecard(allocation={"total_usd": 1000.0, "unallocated_pct": 0.0},
+                           waste=waste, rightsizing=review, period_days=30)
+    kpi = _kpi(out, "waste_pct")
+    assert kpi["value"] == 25.0 and kpi["status"] == "fail"
+
+
+def test_waste_kpi_does_not_double_count_a_resource_rightsizing_quantified():
+    waste = {"findings": [{"resourceId": _AGW, "kind": "idle", "estMonthlySavings": 250.0}]}
+    quantified = [{"resourceId": _AGW, "kind": "idle", "estMonthlySavingsUsd": 250.0}]
+    out = sc.kpi_scorecard(allocation={"total_usd": 1000.0, "unallocated_pct": 0.0},
+                           waste=waste, rightsizing=quantified, period_days=30)
+    assert _kpi(out, "waste_pct")["value"] == 25.0
+
+
+def test_month_end_forecast_is_not_compared_with_an_annual_budget_total():
+    forecast = {"available": True, "month_end_forecast": 15000.0}
+    annual = {"summary": {"total_amount": 120000.0, "total_grain": "annually"}}
+    assert _kpi(sc.kpi_scorecard(budgets=annual, forecast=forecast),
+                "forecast_vs_budget_pct")["status"] == "unknown"
+    monthly = {"summary": {"total_amount": 10000.0, "total_grain": "monthly"}}
+    assert _kpi(sc.kpi_scorecard(budgets=monthly, forecast=forecast),
+                "forecast_vs_budget_pct")["value"] == 150.0
+
+
+def test_allocated_kpi_does_not_count_undistributed_shared_cost_as_allocated():
+    # $900 of shared cost reached no owner and $100 is untagged: nothing is allocated.
+    allocation = {"dimension": "team", "total_usd": 1000.0, "allocated_usd": 0.0,
+                  "unallocated_usd": 100.0, "unallocated_pct": 10.0, "undistributed_usd": 900.0}
+    kpi = _kpi(sc.kpi_scorecard(allocation=allocation), "allocated_pct")
+    assert kpi["value"] == 0.0 and kpi["status"] == "fail"
+
+
+def test_allocated_kpi_falls_back_to_unallocated_pct_for_older_allocation_output():
+    kpi = _kpi(sc.kpi_scorecard(allocation={"total_usd": 1000.0, "unallocated_pct": 8.0}),
+               "allocated_pct")
+    assert kpi["value"] == 92.0

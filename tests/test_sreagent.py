@@ -115,7 +115,8 @@ def test_idle_agents_and_consolidation_candidate():
         {"id": OPS, "name": "ops-agent", "powerState": "Running"},
         {"id": LAB, "name": "lab-agent", "powerState": "Running"},
     ]
-    usage = {OPS: _usage(*((d, "Thread", "a", 4.0) for d in days)), LAB: _usage()}
+    # 1 active AAU a day is about 30 per 30 days: under the 50 AAU "barely used" line.
+    usage = {OPS: _usage(*((d, "Thread", "a", 1.0) for d in days)), LAB: _usage()}
     result = sre.analyze_sre_agent_costs(lines, agents, usage)
     types = [h["type"] for h in result["hints"]]
     assert types.count("idle_agent") == 2
@@ -283,3 +284,30 @@ def test_sre_rollup_renders_in_cost_optimization_and_monthly_models():
     assert "SRE Agent spend" in [s["title"] for s in monthly["sections"]]
     plain = models.build_monthly_review_model({"scorecard": {}}, **ctx)
     assert "SRE Agent spend" not in [s["title"] for s in plain["sections"]]
+
+
+# ---- v0.4.4 regression: the idle hint compared a window total with a monthly threshold ---------
+
+
+def _single_agent(days, active_per_day):
+    lines = [_line(OPS, d, 100.0) for d in days]
+    agents = [{"id": OPS, "name": "ops-agent", "powerState": "Running"}]
+    usage = {OPS: _usage(*((d, "Thread", "a", active_per_day) for d in days))}
+    return sre.analyze_sre_agent_costs(lines, agents, usage)
+
+
+def test_busy_agent_with_a_short_billed_window_is_not_idle():
+    # 15 active AAU a day is 450 a month: busy. Three billed days total 45, under the 50 line.
+    result = _single_agent(("2026-07-29", "2026-07-30", "2026-07-31"), 15.0)
+    assert "idle_agent" not in _hint_types(result)
+
+
+def test_two_billed_days_are_too_few_to_call_an_agent_idle():
+    result = _single_agent(("2026-07-30", "2026-07-31"), 0.5)
+    assert "idle_agent" not in _hint_types(result)
+
+
+def test_idle_hint_states_the_thirty_day_rate():
+    result = _single_agent(("2026-07-29", "2026-07-30", "2026-07-31"), 1.0)
+    hint = next(h for h in result["hints"] if h["type"] == "idle_agent")
+    assert "about 30.0 per 30 days" in hint["detail"]

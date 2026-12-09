@@ -253,6 +253,9 @@ def savings_ledger(previous_entries, current_findings, *, as_of, resource_costs=
     resource_costs: `monthly_resource_costs(...)` for the current period, or None when cost data
         was not pulled (closed findings then stay "actioned").
 
+    Entries are kept per (resourceId, source), but every summary total counts one figure per
+    resource (the largest), so a resource flagged by two skills is not counted or realized twice.
+
     Lifecycle per (resourceId, source):
       * still recommended                     -> identified (baseline and first date kept)
       * no longer recommended, no cost data   -> actioned
@@ -285,12 +288,13 @@ def savings_ledger(previous_entries, current_findings, *, as_of, resource_costs=
         est = _first(finding, _SAVINGS_KEYS) or 0.0
         rid = str(finding.get("resourceId") or finding.get("resource_id")).strip()
         if key in current:
-            current[key]["est"] += est
+            # Two findings for one resource describe the same money: keep the larger estimate.
+            current[key]["est"] = max(current[key]["est"], est)
         else:
             current[key] = {"resourceId": rid, "source": src, "est": est}
 
     entries = []
-    newly_realized = 0.0
+    newly_realized = {}
     for key in sorted(set(prior) | set(current)):
         old = prior.get(key)
         new = current.get(key)
@@ -330,7 +334,7 @@ def savings_ledger(previous_entries, current_findings, *, as_of, resource_costs=
             entry["realized_monthly_usd"] = _r(drop)
             if est > 0 and drop >= realized_fraction * est:
                 entry["status"] = "realized"
-                newly_realized += drop
+                newly_realized[rid_cf] = max(newly_realized.get(rid_cf, 0.0), drop)
             elif (as_of - closed).days > grace_days:
                 entry["status"] = "not_realized"
             else:
@@ -343,12 +347,22 @@ def savings_ledger(previous_entries, current_findings, *, as_of, resource_costs=
                                     e["key"]))
         entries = sorted(entries[:max_entries], key=lambda e: e["key"])
 
+    def per_resource(statuses, field):
+        # A resource flagged by two sources (waste and rightsizing) is one saving: each total
+        # counts the largest figure per resource, so the same cost drop is never claimed twice.
+        best = {}
+        for e in entries:
+            if e.get("status") in statuses:
+                rid = str(e["key"]).rsplit("|", 1)[0]
+                best[rid] = max(best.get(rid, 0.0), _num(e.get(field)) or 0.0)
+        return sum(best.values())
+
     def total(status, field="est_monthly_usd"):
-        return _r(sum(_num(e.get(field)) or 0.0 for e in entries if e.get("status") == status))
+        return _r(per_resource((status,), field))
 
     counts = {s: sum(1 for e in entries if e.get("status") == s) for s in LEDGER_STATUSES}
     realized = total("realized", "realized_monthly_usd")
-    terminal_est = sum(_num(e.get("est_monthly_usd")) or 0.0 for e in entries if e.get("status") in _TERMINAL)
+    terminal_est = per_resource(_TERMINAL, "est_monthly_usd")
     action_days = [
         (_date(e["closed"]) - _date(e["first_identified"])).days
         for e in entries
@@ -368,7 +382,7 @@ def savings_ledger(previous_entries, current_findings, *, as_of, resource_costs=
             "actioned_usd": total("actioned"),
             "realized_monthly_usd": realized,
             "realized_annualized_usd": _r(realized * 12),
-            "newly_realized_usd": _r(newly_realized),
+            "newly_realized_usd": _r(sum(newly_realized.values())),
             "not_realized_usd": total("not_realized"),
             "realization_rate_pct": _pct(realized, terminal_est) if terminal_est > 0 else None,
             "avg_days_to_action": round(sum(action_days) / len(action_days), 1) if action_days else None,

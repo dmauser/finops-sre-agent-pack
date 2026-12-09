@@ -243,8 +243,12 @@ recs = recommend_rightsizing(
   **contradicts** an Advisor rec (high CPU — flagged "verify before acting"), and `None`/unvalidated
   when no metrics were available (e.g. a warm session pool whose metrics namespace was unavailable —
   surfaced as "verify usage before reducing" rather than dropped).
-- **estMonthlySavingsUsd**: full monthly cost for idle resources; Advisor's own number when present;
-  otherwise a conservative 50% estimate for a one-tier downsize. Findings below
+- **estMonthlySavingsUsd**: full monthly cost for idle resources; Advisor's own number when present
+  (it replaces the heuristic, even when lower; several Advisor recs for one resource are
+  alternatives, so the largest is used); otherwise a conservative 50% estimate for a one-tier
+  downsize. An estimate is capped at the resource's current monthly cost. A recommendation that
+  measured utilization contradicts (`validated=False`) is listed with **no** savings, so it never
+  reaches a savings total. Findings below
   `min_monthly_savings_usd` (default $5) are dropped; findings with unknown cost are kept and sort last.
 - **Cost-led coverage sweep** — after the rules run, any resource costing at least
   `review_min_monthly_usd` (default $20/mo) whose **type has no idle rule** and that **no other signal

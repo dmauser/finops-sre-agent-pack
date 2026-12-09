@@ -108,6 +108,34 @@ def _in_boundary(scope_ids, managed_scopes):
     return True
 
 
+def _recommendation_subscription(item, props):
+    """Subscription a recommendation was computed for: properties.subscriptionId, else its id."""
+    explicit = _text(props.get("subscriptionId"))
+    if explicit:
+        return explicit
+    parts = _text(item.get("id")).strip("/").split("/")
+    if len(parts) >= 2 and parts[0].casefold() == "subscriptions":
+        return parts[1]
+    return ""
+
+
+def _subscription_in_boundary(subscription_id, managed_scopes):
+    """False only when the subscription is known and no managed scope is it or lies inside it.
+
+    A management-group scope cannot be resolved here, so it never excludes anything.
+    """
+    if managed_scopes is None or not _text(subscription_id):
+        return True
+    prefix = "/subscriptions/" + _text(subscription_id).strip("/").casefold()
+    for scope in managed_scopes:
+        norm = _norm_id(scope)
+        if not norm:
+            continue
+        if norm == prefix or norm.startswith(prefix + "/") or not norm.startswith("/subscriptions/"):
+            return True
+    return False
+
+
 def _utilization(props):
     aggregates = ((props.get("utilization") or {}).get("aggregates")) or []
     result = {}
@@ -180,7 +208,7 @@ def _ri_recommendation(item, default_currency):
         "sku": _text(props.get("skuName") or props.get("normalizedSize")),
         "location": _text(item.get("location") or props.get("location")),
         "scope": _text(props.get("scope")),
-        "subscription_id": _text(props.get("subscriptionId")),
+        "subscription_id": _recommendation_subscription(item, props),
         "term": term,
         "quantity": _num(props.get("recommendedQuantity")),
         "lookback": _text(props.get("lookBackPeriod")),
@@ -211,7 +239,7 @@ def _sp_recommendation(item, default_currency):
         "sku": _text(props.get("armSkuName") or "Compute_Savings_Plan"),
         "location": "",
         "scope": _text(props.get("scope")),
-        "subscription_id": _text(props.get("subscriptionId")),
+        "subscription_id": _recommendation_subscription(item, props),
         "term": _text(props.get("term")).upper(),
         "quantity": None,
         "lookback": _text(props.get("lookBackPeriod")),
@@ -226,12 +254,22 @@ def _sp_recommendation(item, default_currency):
 
 
 def _best_per_group(recs):
-    """Keep the best term per SKU/scope; the other terms are alternatives, not extra savings."""
+    """Keep the best term per SKU/scope; the other terms are alternatives, not extra savings.
+
+    A Shared-scope recommendation is sized on usage that already includes every subscription,
+    so a Single-scope recommendation for the same SKU is an alternative to it, never an
+    addition.
+    """
+    def sku_key(rec):
+        return (rec["family"], rec["resource_type"].casefold(), rec["sku"].casefold(),
+                rec["location"].casefold(), rec["currency"])
+
+    shared = {sku_key(rec) for rec in recs if rec["scope"].casefold() == "shared"}
     groups = {}
     for rec in recs:
-        key = (rec["family"], rec["resource_type"].casefold(), rec["sku"].casefold(),
-               rec["location"].casefold(), rec["scope"].casefold(),
-               rec["subscription_id"].casefold(), rec["currency"])
+        key = sku_key(rec)
+        if key not in shared:
+            key += (rec["scope"].casefold(), rec["subscription_id"].casefold())
         groups.setdefault(key, []).append(rec)
     result = []
     for members in groups.values():
@@ -245,8 +283,24 @@ def _best_per_group(recs):
     return result
 
 
-def _coverage(rows):
-    covered = on_demand = unused = 0.0
+# Meter categories a reservation or savings plan can cover. Coverage is measured against these
+# only: storage, networking, licences and other usage no commitment can cover would otherwise
+# sit in the denominator and make fully covered compute look uncovered. A category that shows
+# commitment-covered cost in the data is always treated as eligible too.
+DEFAULT_ELIGIBLE_METER_CATEGORIES = (
+    "Virtual Machines", "Azure App Service", "Container Instances", "Azure Container Apps",
+    "Functions", "Azure Dedicated Host", "Azure Spring Apps", "Azure VMware Solution",
+    "SQL Database", "SQL Managed Instance", "Azure Cosmos DB", "Azure Database for PostgreSQL",
+    "Azure Database for MySQL", "Azure Database for MariaDB", "Azure Synapse Analytics",
+    "Redis Cache", "Azure Databricks", "Azure Data Explorer",
+)
+
+
+def _coverage(rows, eligible_meter_categories=None):
+    eligible = {_text(c).casefold() for c in (
+        DEFAULT_ELIGIBLE_METER_CATEGORIES if eligible_meter_categories is None
+        else eligible_meter_categories)}
+    covered = unused = 0.0
     by_category = {}
     for row in rows:
         r = _lower_keys(row)
@@ -266,11 +320,14 @@ def _coverage(rows):
             covered += cost
             bucket["covered"] += cost
         elif pricing in {"ondemand", ""}:
-            on_demand += cost
             bucket["on_demand"] += cost
-    total = covered + on_demand
+    on_demand = other_on_demand = 0.0
     categories = []
     for name, b in by_category.items():
+        if name.casefold() not in eligible and b["covered"] <= 0:
+            other_on_demand += b["on_demand"]
+            continue
+        on_demand += b["on_demand"]
         subtotal = b["covered"] + b["on_demand"]
         if subtotal <= 0:
             continue
@@ -280,11 +337,17 @@ def _coverage(rows):
             "on_demand_cost": round(b["on_demand"], 2),
             "coverage_pct": round(100.0 * b["covered"] / subtotal, 1),
         })
+    total = covered + on_demand
+    all_usage = total + other_on_demand
     categories.sort(key=lambda c: (-c["on_demand_cost"], c["meter_category"].casefold()))
     return {
         "covered_cost": round(covered, 2),
+        # On-demand cost in commitment-eligible categories: the opportunity.
         "on_demand_cost": round(on_demand, 2),
         "coverage_pct": round(100.0 * covered / total, 1) if total > 0 else None,
+        # Usage no commitment can cover; left out of coverage_pct.
+        "other_on_demand_cost": round(other_on_demand, 2),
+        "coverage_pct_all_usage": round(100.0 * covered / all_usage, 1) if all_usage > 0 else None,
         "unused_commitment_cost": round(unused, 2),
         "by_meter_category": categories[:10],
         "row_count": len(rows),
@@ -610,7 +673,7 @@ def analyze_commitments(*, reservations=None, savings_plans=None,
                         low_utilization_pct=80.0, expiry_window_days=60,
                         min_monthly_savings=10.0, inventory_unavailable=None,
                         macc_lots=None, macc_events=None, macc_unavailable=None,
-                        macc_at_risk_pace_pct=90.0):
+                        macc_at_risk_pace_pct=90.0, eligible_meter_categories=None):
     """Build the rate-optimization view from raw, read-only API responses.
 
     reservations                 `value` items from GET /providers/Microsoft.Capacity/reservations
@@ -621,7 +684,11 @@ def analyze_commitments(*, reservations=None, savings_plans=None,
                                  pull projected with pricingModel, meterCategory and chargeType
     vms / sql_vms                Resource Graph rows (id + properties) for Hybrid Benefit candidates
     costs                        {resourceId: monthly cost} to rank Hybrid Benefit candidates
-    managed_scopes               effective ARM scopes; Single/RG-scoped commitments outside are dropped
+    managed_scopes               effective ARM scopes; Single/RG-scoped commitments outside are
+                                 dropped, and so are purchase recommendations computed for a
+                                 subscription outside them
+    eligible_meter_categories    meter categories a commitment can cover (coverage denominator);
+                                 defaults to DEFAULT_ELIGIBLE_METER_CATEGORIES
     currency                     billing currency for amounts that do not carry one
     inventory_unavailable        kinds whose inventory GET failed (403/error), e.g.
                                  ["reservation", "savings_plan"]; reported as a coverage gap,
@@ -687,6 +754,7 @@ def analyze_commitments(*, reservations=None, savings_plans=None,
     raw_recs = []
     dropped = 0
     shared_recs = 0
+    outside_recs = 0
     for parser, items in ((_ri_recommendation, reservation_recommendations),
                           (_sp_recommendation, benefit_recommendations)):
         for item in items or []:
@@ -695,6 +763,8 @@ def analyze_commitments(*, reservations=None, savings_plans=None,
                 dropped += 1
             elif managed_scopes is not None and rec["scope"].casefold() == "shared":
                 shared_recs += 1
+            elif not _subscription_in_boundary(rec["subscription_id"], managed_scopes):
+                outside_recs += 1
             else:
                 raw_recs.append(rec)
     if dropped:
@@ -703,6 +773,9 @@ def analyze_commitments(*, reservations=None, savings_plans=None,
         warnings.append(f"{shared_recs} Shared-scope recommendation(s) are sized on billing-account "
                         "usage beyond the managed boundary and were excluded; request "
                         "properties/scope eq 'Single' for scoped savings")
+    if outside_recs:
+        warnings.append(f"{outside_recs} recommendation(s) for subscriptions outside the managed "
+                        "boundary were excluded")
     purchases = [r for r in _best_per_group(raw_recs)
                  if r["est_monthly_savings"] >= min_monthly_savings]
     purchases.sort(key=lambda r: (-r["est_monthly_savings"], r["family"], r["sku"].casefold(),
@@ -727,7 +800,8 @@ def analyze_commitments(*, reservations=None, savings_plans=None,
         warnings.append("Reservation and savings plan recommendations cover the same usage; they "
                         "are alternatives, so the headline uses the larger family, not the sum")
 
-    coverage = _coverage(usage_rows) if usage_rows is not None else None
+    coverage = (_coverage(usage_rows, eligible_meter_categories)
+                if usage_rows is not None else None)
     hub = _hybrid_benefit(vms, sql_vms, costs, managed_scopes)
     if hub:
         warnings.append("Azure Hybrid Benefit requires eligible licenses with Software Assurance "

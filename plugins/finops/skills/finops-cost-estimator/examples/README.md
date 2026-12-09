@@ -57,10 +57,11 @@ result = module.estimate(
 
 headline = result["headline"]
 assert headline["monthly_estimate_after_change"] == 560.64
-assert headline["monthly_delta"] == 410.64
+assert headline["monthly_delta"] == 420.48
 assert headline["unmapped_count"] == 1 and headline["complete"] is False
 assert [line["status"] for line in result["lines"]] == ["priced", "priced", "unmapped"]
-assert result["lines"][0]["baseline_source"] == "usage_details"
+assert result["lines"][0]["baseline_source"] == "list_price"
+assert result["lines"][0]["current_run_rate"] == 150.0
 assert result["lines"][1]["alternatives"][0]["region"] == "westus3"
 ```
 
@@ -77,7 +78,7 @@ Representative output (abridged):
     "unmapped_count": 1,
     "complete": false,
     "monthly_estimate_after_change": 560.64,
-    "monthly_delta": 410.64,
+    "monthly_delta": 420.48,
     "commitment_awareness_monthly_savings": 344.41,
     "alternative_monthly_savings": 46.72
   },
@@ -85,7 +86,7 @@ Representative output (abridged):
     {"address": "azurerm_linux_virtual_machine_scale_set.web", "action": "update",
      "status": "priced", "before": {"sku": "Standard_D2s_v5", "quantity": 2.0, "monthly": 140.16},
      "after": {"sku": "Standard_D4s_v5", "quantity": 3.0, "monthly": 420.48},
-     "current_run_rate": 150.0, "baseline_source": "usage_details", "delta_monthly": 270.48,
+     "current_run_rate": 150.0, "baseline_source": "list_price", "delta_monthly": 280.32,
      "commitment_options": [
        {"kind": "reservation", "term": "3 Years", "monthly": 162.17,
         "monthly_savings_vs_on_demand": 258.31, "savings_pct": 61.4}],

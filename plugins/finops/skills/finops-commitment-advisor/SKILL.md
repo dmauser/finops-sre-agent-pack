@@ -209,7 +209,14 @@ result = analyze_commitments(
 - `underutilized` uses 30-day utilization (falls back to 7-day) below `low_utilization_pct` (80).
 - `expiring` lists commitments within `expiry_window_days` (60) with auto-renew off.
 - `coverage` reports covered vs. on-demand amortized cost by meter category and the
-  `UnusedReservation` / `UnusedSavingsPlan` charges (money already wasted).
+  `UnusedReservation` / `UnusedSavingsPlan` charges (money already wasted). `coverage_pct` is
+  measured against commitment-eligible meter categories only (`DEFAULT_ELIGIBLE_METER_CATEGORIES`:
+  compute and database services, plus any category that shows covered cost; override with
+  `eligible_meter_categories`). Usage no commitment can cover is reported as
+  `other_on_demand_cost`, and `coverage_pct_all_usage` keeps the all-usage figure.
+- Purchase recommendations computed for a subscription outside `managed_scopes` are excluded
+  with a warning, and a Single-scope recommendation is an alternative to a Shared-scope one for
+  the same SKU, never added to it.
 - `macc` (None when Step 1b was skipped) keeps only `source = ConsumptionCommitment` lots.
   Consumed-to-date is `usedAmount`, else `originalAmount - closedBalance`. `closedBalance` is as of
   the last invoice, so the balance is dated to the latest event. The run rate is the trailing

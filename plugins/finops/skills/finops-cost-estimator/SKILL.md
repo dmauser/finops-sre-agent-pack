@@ -119,7 +119,7 @@ result = estimate(
 | Price match | Exactly one current `Consumption` meter for `serviceName` + `armSkuName` + region, tier 0, excluding Spot/Low Priority and (for VMs) the other OS. Primary-region rows win; the latest `effectiveStartDate` wins per meter. |
 | No match / several prices | `unknown` with the reason (add `meter_name` or `product_name` to disambiguate). Never guessed. |
 | Monthly | Hourly meters × `hours` (default 730) × `quantity`; daily/monthly meters pro-rated; other units need `monthly_usage`, otherwise `unknown`. |
-| Delta | `after − baseline`; baseline is the UsageDetails run-rate when supplied (`baseline_source: usage_details`), else the before-state list price (`list_price`). Create has a zero baseline; delete has a zero after. |
+| Delta | `after − baseline`. For an update or replace the baseline is the before-state list price (`baseline_source: list_price`), so a change that keeps the SKU nets to zero even when the resource is discounted or reserved; the UsageDetails run-rate is reported as `current_run_rate` and becomes the baseline (`usage_details`) for a delete or when the before-state cannot be priced. Create has a zero baseline; delete has a zero after. |
 | Commitments | `savingsPlan` hourly rates and `Reservation` term prices (term total ÷ months) for the after-state, for awareness only; never subtracted. |
 | Alternatives | Same SKU in other regions, or caller-supplied SKUs in the same region, only when supplied rows show at least `min_savings_pct` savings; top 3 per line. |
 

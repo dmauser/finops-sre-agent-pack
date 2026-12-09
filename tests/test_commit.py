@@ -189,7 +189,12 @@ def test_coverage_from_amortized_rows():
          "meterCategory": "Virtual Machines"},
     ]
     coverage = analyze(usage_rows=rows, as_of=TODAY)["coverage"]
-    assert coverage["coverage_pct"] == 30.0
+    # Storage is usage no commitment covers here: it is reported, but not in the denominator.
+    assert coverage["coverage_pct"] == 60.0
+    assert coverage["on_demand_cost"] == 40.0
+    assert coverage["other_on_demand_cost"] == 100.0
+    assert coverage["coverage_pct_all_usage"] == 30.0
+    assert [c["meter_category"] for c in coverage["by_meter_category"]] == ["Virtual Machines"]
     assert coverage["unused_commitment_cost"] == 15.0
     vm = next(c for c in coverage["by_meter_category"] if c["meter_category"] == "Virtual Machines")
     assert vm["coverage_pct"] == 60.0
@@ -373,3 +378,65 @@ def test_macc_unavailable_is_not_reported_as_no_macc():
     assert any(w.startswith("MACC burn-down not available (403") for w in result["warnings"])
     skipped = analyze(as_of=MACC_TODAY)
     assert skipped["macc"] is None and skipped["headline"]["macc_status"] is None
+
+
+# ---- v0.4.4 regressions ----------------------------------------------------------------------
+
+
+def test_fully_covered_compute_is_not_diluted_by_usage_no_commitment_can_cover():
+    rows = [
+        {"cost": 1000.0, "chargeType": "Usage", "pricingModel": "Reservation",
+         "meterCategory": "Virtual Machines"},
+        {"cost": 9000.0, "chargeType": "Usage", "pricingModel": "OnDemand",
+         "meterCategory": "Bandwidth"},
+    ]
+    result = analyze(usage_rows=rows, as_of=TODAY)
+    assert result["headline"]["coverage_pct"] == 100.0
+    assert result["coverage"]["coverage_pct_all_usage"] == 10.0
+
+
+def test_category_with_covered_cost_is_eligible_even_when_not_in_the_default_list():
+    rows = [
+        {"cost": 30.0, "chargeType": "Usage", "pricingModel": "Reservation",
+         "meterCategory": "Some New Service"},
+        {"cost": 70.0, "chargeType": "Usage", "pricingModel": "OnDemand",
+         "meterCategory": "Some New Service"},
+    ]
+    assert analyze(usage_rows=rows, as_of=TODAY)["coverage"]["coverage_pct"] == 30.0
+
+
+def test_eligible_categories_can_be_overridden():
+    rows = [{"cost": 50.0, "chargeType": "Usage", "pricingModel": "OnDemand",
+             "meterCategory": "Storage"}]
+    assert analyze(usage_rows=rows, as_of=TODAY)["coverage"]["coverage_pct"] is None
+    custom = analyze(usage_rows=rows, as_of=TODAY, eligible_meter_categories=["storage"])
+    assert custom["coverage"]["coverage_pct"] == 0.0
+
+
+def test_recommendation_for_a_subscription_outside_the_boundary_is_excluded():
+    inside = _sp_rec("P3Y", 720.0)
+    outside = _sp_rec("P3Y", 720.0)
+    outside["properties"]["subscriptionId"] = OTHER.split("/")[-1]
+    by_id = _sp_rec("P3Y", 720.0)
+    del by_id["properties"]["subscriptionId"]
+    by_id["id"] = f"{OTHER}/providers/Microsoft.CostManagement/benefitRecommendations/x"
+    result = analyze(benefit_recommendations=[inside, outside, by_id], managed_scopes=[SUB],
+                     as_of=TODAY)
+    assert len(result["purchases"]) == 1
+    assert result["headline"]["potential_monthly_savings"] == 730.0
+    assert any("outside the managed boundary" in w for w in result["warnings"])
+
+
+def test_recommendation_for_the_subscription_of_a_managed_resource_group_is_kept():
+    result = analyze(benefit_recommendations=[_sp_rec("P3Y", 720.0)],
+                     managed_scopes=[f"{SUB}/resourceGroups/rg"], as_of=TODAY)
+    assert len(result["purchases"]) == 1
+
+
+def test_shared_and_single_scope_recommendations_for_one_sku_are_alternatives():
+    shared = _ri_rec("P3Y", 36000.0, currency="USD")
+    shared["properties"]["scope"] = "Shared"
+    single = _ri_rec("P3Y", 21600.0, currency="USD")
+    result = analyze(reservation_recommendations=[shared, single], as_of=TODAY)
+    assert result["headline"]["potential_monthly_savings"] == 1000.0
+    assert [p["scope"] for p in result["purchases"]] == ["Shared"]

@@ -120,8 +120,8 @@ def test_advisor_confirmed_by_low_utilization():
     # Utilization-driven oversized finding merges with the Advisor rec on the same id.
     assert f["validated"] is True
     assert "advisor" in f["sources"] and "azure-monitor" in f["sources"]
-    # Advisor's explicit savings ($40) beats the 50%-estimate ($60)? No: max is taken.
-    assert f["estMonthlySavingsUsd"] == 60.0
+    # Advisor's own figure ($40) replaces the 50% one-size-down heuristic ($60), even though lower.
+    assert f["estMonthlySavingsUsd"] == 40.0
 
 
 def test_advisor_contradicted_by_high_utilization():
@@ -133,6 +133,9 @@ def test_advisor_contradicted_by_high_utilization():
     f = out[0]
     assert f["validated"] is False
     assert any("contradicts" in e.lower() for e in f["evidence"])
+    # A recommendation that measured utilization contradicts claims no saving.
+    assert f["estMonthlySavingsUsd"] is None
+    assert any("not counted" in e for e in f["evidence"])
 
 
 def test_case_insensitive_join_across_sources():
@@ -358,3 +361,38 @@ def test_advisor_only_finding_gets_type_from_resource_id():
     rid = "/subscriptions/s/resourceGroups/rg/providers/Microsoft.Network/expressRouteCircuits/er1"
     out = recommend(advisor=[{"resourceId": rid, "problem": "Delete unused", "savingsUsd": 19.2}])
     assert out[0]["resourceType"] == "microsoft.network/expressroutecircuits"
+
+# ---- v0.4.4 regressions: overstated savings ---------------------------------------------------
+
+
+def test_savings_never_exceed_the_current_cost():
+    res = [{"resourceId": VM, "type": "microsoft.compute/virtualmachines"}]
+    advisor = [{"resourceId": VM, "problem": "Right-size VM", "savingsUsd": 80.0}]
+    f = recommend(resources=res, advisor=advisor, costs={VM: 50.0})[0]
+    assert f["estMonthlySavingsUsd"] == 50.0
+    assert any("capped" in e for e in f["evidence"])
+
+
+def test_idle_resource_keeps_its_full_cost_when_advisor_quotes_a_resize():
+    # The action is removal, so the saving is the whole cost, not Advisor's resize figure.
+    res = [{"resourceId": VM, "type": "microsoft.compute/virtualmachines"}]
+    advisor = [{"resourceId": VM, "problem": "Right-size VM", "savingsUsd": 30.0}]
+    util = {VM: {"cpu_p95": 1.5, "sample_days": 30}}
+    f = recommend(resources=res, utilization=util, advisor=advisor, costs={VM: 200.0})[0]
+    assert (f["kind"], f["estMonthlySavingsUsd"]) == ("idle", 200.0)
+
+
+def test_several_advisor_recommendations_for_one_resource_are_alternatives():
+    res = [{"resourceId": VM, "type": "microsoft.compute/virtualmachines"}]
+    advisor = [{"resourceId": VM, "problem": "Right-size VM", "savingsUsd": 30.0},
+               {"resourceId": VM, "problem": "Shut down VM", "savingsUsd": 45.0},
+               {"resourceId": VM, "problem": "Right-size VM again", "savingsUsd": 20.0}]
+    out = recommend(resources=res, advisor=advisor, costs={VM: 200.0})
+    assert [f["estMonthlySavingsUsd"] for f in out] == [45.0]
+
+
+def test_cost_keys_differing_only_by_case_are_one_resource():
+    # v0.4.4 regression: the last casing used to win, so a $100 disk was costed at $40.
+    res = [{"resourceId": DISK, "type": "microsoft.compute/disks", "diskState": "Unattached"}]
+    f = recommend(resources=res, costs={DISK: 60.0, DISK.lower(): 40.0})[0]
+    assert (f["currentMonthlyUsd"], f["estMonthlySavingsUsd"]) == (100.0, 100.0)

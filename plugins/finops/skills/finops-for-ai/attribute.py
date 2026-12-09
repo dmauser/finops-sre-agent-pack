@@ -284,6 +284,7 @@ def attribute_ai_costs(line_items=None, *, resource_kinds=None):
     model_resources = defaultdict(set)              # model -> {resourceId}
     res_cost = defaultdict(float)                   # resourceId -> usd
     res_meta = {}                                   # resourceId -> {name, family}
+    rid_display = {}                                # casefolded resourceId -> first casing seen
     res_model_cost = defaultdict(lambda: defaultdict(float))  # resourceId -> {model: usd}
     driver_cost = defaultdict(float)                # (resourceId, model, meter_type) -> usd
     direction_cost = defaultdict(float)             # token direction -> usd (model_token only)
@@ -309,7 +310,9 @@ def attribute_ai_costs(line_items=None, *, resource_kinds=None):
 
         mtype = _meter_type(family, item)
         words = _meter_words(item)
-        rid = item.get("resourceId") or ""
+        # ARM ids are case-insensitive and billing rows mix their casing: one resource, one row.
+        rid = str(item.get("resourceId") or "")
+        rid = rid_display.setdefault(rid.rstrip("/").casefold(), rid)
         fam_cost[family] += cost
         type_cost[mtype] += cost
         res_cost[rid] += cost

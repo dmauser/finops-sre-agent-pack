@@ -382,16 +382,42 @@ AGENT_RESOURCE_ID=/subscriptions/<sub>/resourceGroups/<rg>/providers/Microsoft.A
   ./plugins/finops/install-api.sh
 ```
 
-If the repository is private, provide a GitHub token so the agent service can clone it:
+If you install from a private fork, the agent service needs a GitHub token to clone it. Create a
+**fine-grained personal access token** limited to that one repository with **Contents: Read-only**
+and nothing else. The installer sends the token to the agent service, which **stores it** for later
+clones, so do not use a token that can reach your other repositories (a classic PAT, or the output
+of the GitHub CLI's token command, usually can). Read it from a prompt so it stays out of your
+shell history:
 
 ```bash
-GITHUB_PAT="$(gh auth token)" \
+read -rs GITHUB_PAT && export GITHUB_PAT
+REPO_SLUG=<owner>/<fork> \
 AGENT_RESOURCE_ID=/subscriptions/<sub>/resourceGroups/<rg>/providers/Microsoft.App/agents/<agent> \
   ./plugins/finops/install-api.sh
 ```
 
+**Control what runs on your agent.** By default the plugin follows the `main` branch of the source
+repository (auto-update), so skill changes reach your agent without a review on your side. To decide
+yourself, fork the repository, review the fork, and install from it with auto-update off; update by
+merging into your fork and re-running the installer:
+
+```bash
+REPO_SLUG=<owner>/<fork> PLUGIN_SOURCE=direct PLUGIN_AUTO_UPDATE=0 \
+AGENT_RESOURCE_ID=/subscriptions/<sub>/resourceGroups/<rg>/providers/Microsoft.App/agents/<agent> \
+  ./plugins/finops/install-api.sh
+```
+
+`PLUGIN_AUTO_UPDATE` applies to `PLUGIN_SOURCE=direct` installs (the mode `deploy.sh` uses).
+
+**Re-running keeps your settings.** A task that already exists keeps its schedule, model tier, email
+recipient, GitHub repository and Active or Paused state unless you set the matching variable again;
+the installer prints one line for each value it kept. Its instructions are always replaced with
+the pack's current prompt. `RESET_TASK_SETTINGS=1` applies the pack defaults instead. The subagent
+keeps connectors and MCP tools it already has. See
+[Updating an existing deployment](docs/ONBOARDING.md#updating-an-existing-deployment).
+
 See the [FinOps plugin documentation](plugins/finops/README.md#install-everything-recommended) for
-all configuration options.
+all configuration options, and [Uninstall](docs/ONBOARDING.md#uninstall) to remove the pack.
 
 ### Permissions
 

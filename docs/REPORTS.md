@@ -89,7 +89,14 @@ the current run rate). Each budget gets one status:
 | **Over budget** | Spend has already reached the budget amount |
 | **Forecast over** | Projected month-end spend reaches the budget amount |
 | **At risk** | 80% or more of the budget is used, or one of the budget's own "actual" alert thresholds was crossed |
+| **Unknown** | The budget has no readable amount, so it cannot be judged. It is never shown as on track |
 | **On track** | None of the above |
+
+The run-rate projection counts only complete days: cost data lags, so today is left out.
+
+The portfolio total counts the same spend once. A budget inside another budget (a narrower scope,
+or a filtered or duplicate budget on the same scope) is listed but not added, and a monthly amount
+is never added to a quarterly or annual one.
 
 **Gated budgets** are the ones over or forecast over. They need a human decision before more is spent.
 
@@ -107,7 +114,7 @@ Combines Azure Advisor recommendations with real utilization and real cost.
 | **Oversized** | VM p95 CPU below 20% over at least 7 days of metrics |
 | **Validated** | Real utilization or inventory data backs the recommendation |
 | **Verify first** | Not enough data to confirm; check with the owner before acting |
-| **Estimated monthly savings** | Advisor's estimate when available; otherwise about 50% of current cost for a one-size-down change, or the full cost for idle resources |
+| **Estimated monthly savings** | The full cost for idle resources; otherwise Advisor's estimate when available, or about 50% of current cost for a one-size-down change. Never more than the resource costs today. A recommendation that measured utilization contradicts shows no savings |
 
 Items below $5 a month in savings are left out.
 
@@ -170,7 +177,7 @@ overlap. For example, deleting a VM and buying a reservation for it can't both b
 
 | Term | Meaning |
 |---|---|
-| **Commitment coverage** | Share of eligible usage cost covered by reservations or savings plans (amortized). On-demand spend is the opportunity |
+| **Commitment coverage** | Share of eligible usage cost covered by reservations or savings plans (amortized). On-demand spend is the opportunity. Eligible means compute and database categories a commitment can cover; storage, networking and similar usage is left out of the percentage |
 | **Utilization** | How much of a commitment is actually used |
 | **Underutilized** | 30-day utilization below 80% (7-day if 30-day isn't available) |
 | **Expiring** | Ends within 60 days without auto-renew |
@@ -293,7 +300,8 @@ A quarterly view for executives (FinOps Framework *Executive strategy alignment*
 - **Realized savings**: each recommendation is tracked from quarter to quarter as **Identified**
   (still open), **Actioned** (closed, cost not down yet), **Realized** (cost dropped by at least
   half the estimate; the saving counted never exceeds the estimate) or **Not realized** (closed for
-  over 30 days with no cost drop). The realization rate is realized ÷ estimated savings for closed
+  over 30 days with no cost drop). A resource flagged by two skills counts once in every total.
+The realization rate is realized ÷ estimated savings for closed
   recommendations. The report's last section holds the ledger lines the next quarter reads back;
   the first quarter has no history, so nothing is realized yet.
 - **Decisions needed**: commitment purchases and their lock-in tradeoff, reliability investments
